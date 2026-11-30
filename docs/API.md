@@ -825,3 +825,7 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
 创建或修改入站时可传 `"route_policy":{"default":"direct","rules":[{"match":{"presets":["streaming"]},"outbound":"media"}]}`。`direct` 为本机直连，`default` 指服务器默认出站，其余值引用本服务器的命名出站。每条规则支持 `presets`、`domains`、`domain_suffixes`。最多 32 条，按顺序首次命中。更新省略字段时保留原策略，显式传 `"inherit"` 恢复继承。带自定义策略的入站迁移服务器时须重新指定策略。
 
 节点协议 5 的 `desired.exit` 可含 `named` 出站列表和按入站 ID 索引的 `routes`。心跳 `exit.probes` 逐条报告命名出站探测，`exit.probe` 继续报告默认出站。
+
+### 流量趋势
+
+`GET /servers/{id}/traffic/history` 支持 `metric=user|interface|forwarded`，`GET /users/{id}/traffic/history` 汇总该用户在各服务器的代理用量。两者支持 `range=24h|7d|30d`，默认最近 24 个小时桶，包含当前未结束的小时；7 天和 30 天包含 UTC 当天。每个响应返回 `metric`、`as_of`（Unix 秒）、`step`（桶宽秒数）和连续排列的 `points`。每项包含起点 `at` 以及 `usage:{up,down}`（字节）。没有记录的时段 `usage` 为 `null`。网卡方向为 TX/RX，用户与转发均为服务器发往目的地/收到的字节。

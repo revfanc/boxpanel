@@ -280,6 +280,15 @@ func (m ExitMonitor) sampleUsage(ctx context.Context) error {
 		if err := db.SetSetting(ctx, tx, db.ExitUsage, db.ExitCheckpoint{BootID: m.BootID, Raw: raw, Total: total}); err != nil {
 			return err
 		}
+		if delta.Up != 0 || delta.Down != 0 {
+			local, err := db.LocalServerID(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := db.RecordForwardedHour(ctx, tx, m.currentTime(), local, delta.Up, delta.Down); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE servers SET exit_traffic_up=?,exit_traffic_down=? WHERE is_local=1", total.Up, total.Down); err != nil {
 			return fmt.Errorf("record local exit counters: %w", err)
 		}

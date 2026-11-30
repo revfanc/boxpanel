@@ -124,6 +124,10 @@ func TestAgentTrafficReportValidationAndAccounting(t *testing.T) {
 	send(path, first, other, otherKey, 204)
 	send(path, `{"counters":[{"user_id":999,"epoch":99,"up":100,"down":100}]}`, edge, edgeKey, 204)
 	assertUsage(28, 52)
+	var historyUp, historyDown int64
+	if err := conn.QueryRow(`SELECT sum(up),sum(down) FROM traffic_hours WHERE kind='user' AND server_id=? AND user_id=1`, edge).Scan(&historyUp, &historyDown); err != nil || historyUp != 16 || historyDown != 29 {
+		t.Fatal("hourly series counted a replay, rollback or old epoch", historyUp, historyDown, err)
+	}
 
 	const panel = "https://master.test/panel/api/v1/"
 	login := request(t, h, "POST", panel+"auth/login", `{"username":"admin","password":"test-password"}`, nil, nil)

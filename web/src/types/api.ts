@@ -148,6 +148,14 @@ export interface ServerTraffic {
   users: TrafficUser[]
   exit_traffic?: CycleBytes
 }
+export type TrafficMetric = 'interface' | 'user' | 'forwarded'
+export type TrafficRange = '24h' | '7d' | '30d'
+export interface TrafficHistory {
+  metric: TrafficMetric
+  step: number
+  as_of: number
+  points: { at: number; usage: CycleBytes | null }[]
+}
 export type ExitPreset = 'ai' | 'streaming'
 export type ExitFailure = 'block' | 'direct'
 export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'fallback' | 'stale' | 'upgrade_required' | 'policy_pending'

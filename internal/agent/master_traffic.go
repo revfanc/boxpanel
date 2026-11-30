@@ -99,6 +99,9 @@ func (m *Master) recordCounter(ctx context.Context, tx *sql.Tx, serverID int64, 
 		traffic.AddBytes(cycleUp, deltaUp), traffic.AddBytes(cycleDown, deltaDown)); err != nil {
 		return false, fmt.Errorf("save node traffic baseline: %w", err)
 	}
+	if err := db.RecordUserHour(ctx, tx, now, serverID, c.UserID, deltaUp, deltaDown); err != nil {
+		return false, err
+	}
 	newUp, newDown := traffic.AddBytes(user.TrafficUp, deltaUp), traffic.AddBytes(user.TrafficDown, deltaDown)
 	if newUp == user.TrafficUp && newDown == user.TrafficDown {
 		return backward, nil
