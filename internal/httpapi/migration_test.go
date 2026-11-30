@@ -21,7 +21,6 @@ import (
 	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/app"
 	"github.com/revfanc/boxpanel/internal/auth"
-	"github.com/revfanc/boxpanel/internal/backup"
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/migration"
@@ -136,12 +135,12 @@ func TestMasterMigrationLifecycleOverHTTPS(t *testing.T) {
 	transfer, err := migration.NewClient(oldURL, pin)
 	must(err)
 	defer transfer.Close()
-	archive, newIPURL, expires, err := transfer.Download(ctx, migration.Claim{Token: grant.Token, Secret: secret, PublicIP: "9.9.9.9", Version: grant.Version})
+	stage, newIPURL, expires, err := transfer.Download(ctx, migration.Claim{Token: grant.Token, Secret: secret, PublicIP: "9.9.9.9", Version: grant.Version}, t.TempDir())
 	must(err)
 	if !strings.HasPrefix(newIPURL, "https://9.9.9.9:") || expires != grant.ExpiresAt {
 		t.Fatal("invalid new address or claim expiry")
 	}
-	if _, _, _, err := transfer.Download(ctx, migration.Claim{Token: grant.Token, Secret: secret, PublicIP: "9.9.9.9", Version: grant.Version}); !errors.Is(err, migration.ErrToken) {
+	if _, _, _, err := transfer.Download(ctx, migration.Claim{Token: grant.Token, Secret: secret, PublicIP: "9.9.9.9", Version: grant.Version}, t.TempDir()); !errors.Is(err, migration.ErrToken) {
 		t.Fatal("successful claim was reusable", err)
 	}
 	requireStatus(t, request(t, oldEndpoint.Config.Handler, "GET", oldURL+"api/v1/auth/me", "", cookie, nil), 200)
@@ -166,8 +165,6 @@ func TestMasterMigrationLifecycleOverHTTPS(t *testing.T) {
 	must(err)
 	must(db.SetSetting(ctx, edge.Writer, db.AgentAppliedGeneration, baseline.DesiredGeneration))
 	must(edge.Sync(ctx, beat, func() bool { return true }))
-	stage, err := backup.Stage(ctx, archive, t.TempDir())
-	must(err)
 	incoming, err := migration.PrepareTarget(ctx, stage, oldURL, newIPURL, secret, pin, expires)
 	must(err)
 	newDB := filepath.Join(stage, "boxpanel.db")

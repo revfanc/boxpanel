@@ -56,7 +56,7 @@ export function BackupPanel({ publicHost }: { publicHost?: string }) {
       <fieldset disabled={disabled}><Submit pending={operation.pending} label={t.backup.download} /></fieldset>
     </form>
     <form className="space-y-4 border-t pt-5" noValidate onSubmit={restore.handleSubmit(() => {
-      if (!file || !file.size || file.size > 64 * 1024 * 1024) { setFileError(true); return }
+      if (!file || !file.size || file.size > 256 * 1024 * 1024) { setFileError(true); return }
       operation.reset(); setConfirm(true)
     })}>
       <Field label={t.backup.file} type="file" accept=".enc" disabled={disabled} hint={t.backup.fileHint} error={fileError ? t.backup.fileError : undefined} onChange={(event) => { setFile(event.target.files?.[0] ?? null); setFileError(false) }} />

@@ -189,16 +189,13 @@ func runBackup(command string, args []string, stdout, stderr io.Writer) int {
 				if err == nil && (backup.IsEncrypted(data) || *passfile != "") {
 					pass, err = readPassphrase(*passfile, stderr)
 				}
-				var a backup.Archive
+				var manifest backup.Manifest
 				if err == nil {
-					a, err = backup.Decode(data, pass, false)
+					stage, manifest, err = backup.StageEncoded(ctx, filepath.Dir(p.DataDir), data, pass, false)
+					host = manifest.PublicHost
 				}
 				clear(data)
 				pass = ""
-				if err == nil {
-					host = a.Manifest.PublicHost
-					stage, err = backup.Stage(ctx, a, filepath.Dir(p.DataDir))
-				}
 			}
 			if stage != "" {
 				defer os.RemoveAll(stage)
@@ -255,12 +252,8 @@ func restage(ctx context.Context, incoming, parent string) (string, string, erro
 	if err != nil {
 		return "", "", err
 	}
-	a, err := backup.Decode(data, "", false)
-	if err != nil {
-		return "", "", err
-	}
-	stage, err := backup.Stage(ctx, a, parent)
-	return stage, a.Manifest.PublicHost, err
+	stage, m, err := backup.StageEncoded(ctx, parent, data, "", false)
+	return stage, m.PublicHost, err
 }
 
 func restoreCommand(ctx context.Context, p app.Paths, c singboxPaths, stage string, install bool, directory string, out io.Writer) error {
