@@ -41,6 +41,25 @@ func counterName(id int64, up bool) string {
 	}
 	return prefix + strconv.FormatInt(id, 10)
 }
+func routeName(id int64, up bool) string {
+	prefix := "down_r"
+	if up {
+		prefix = "up_r"
+	}
+	return prefix + strconv.FormatInt(id, 10)
+}
+func routeCounter(name string) (int64, bool, bool) {
+	up := strings.HasPrefix(name, "up_r")
+	if !up && !strings.HasPrefix(name, "down_r") {
+		return 0, false, false
+	}
+	id, err := strconv.ParseInt(name[strings.IndexByte(name, 'r')+1:], 10, 64)
+	if _, valid := fwmark.Route(id); err != nil || valid != nil || name != routeName(id, up) {
+		return 0, false, false
+	}
+	return id, up, true
+}
+
 func counterUser(name string) (int64, bool, error) {
 	up := strings.HasPrefix(name, "up_u")
 	prefix := "down_u"
@@ -66,7 +85,7 @@ func counterUser(name string) (int64, bool, error) {
 // trafficBatch rebuilds only rule references, retaining named counter objects.
 // nft applies the complete batch atomically. Fixed identifiers and validated
 // integers are passed directly to nft, never through a shell.
-func trafficBatch(raw []byte, desired []int64) (string, error) {
+func trafficBatch(raw []byte, desired []int64, meters ...RouteMeter) (string, error) {
 	var state trafficRuleset
 	if json.Unmarshal(raw, &state) != nil || state.NFTables == nil {
 		return "", fmt.Errorf("invalid nftables traffic inventory; check nft permissions and retry")
@@ -82,8 +101,10 @@ func trafficBatch(raw []byte, desired []int64) (string, error) {
 			chains[c.Name] = true
 		}
 		if c := obj.Counter; c != nil && c.Family == "inet" && c.Table == TrafficTable {
-			if _, _, err := counterUser(c.Name); err != nil {
-				return "", err
+			if _, _, isRoute := routeCounter(c.Name); !isRoute {
+				if _, _, err := counterUser(c.Name); err != nil {
+					return "", err
+				}
 			}
 			counters[c.Name] = true
 		}
@@ -96,7 +117,14 @@ func trafficBatch(raw []byte, desired []int64) (string, error) {
 			return "", err
 		}
 	}
-	if len(ids) == 0 {
+	hasRoutes := false
+	for name := range counters {
+		if _, _, ok := routeCounter(name); ok {
+			hasRoutes = true
+			break
+		}
+	}
+	if len(ids) == 0 && !hasRoutes {
 		if exists {
 			return "delete table inet " + TrafficTable, nil
 		}
@@ -129,20 +157,38 @@ func trafficBatch(raw []byte, desired []int64) (string, error) {
 			fmt.Sprintf("add rule inet %s output meta l4proto { tcp, udp } meta mark 0x%08x ct mark set meta mark counter name %s", TrafficTable, mark, counterName(id, true)),
 			fmt.Sprintf("add rule inet %s input meta l4proto { tcp, udp } ct direction reply ct mark 0x%08x counter name %s", TrafficTable, mark, counterName(id, false)))
 	}
+	for _, m := range meters {
+		mark, err := fwmark.Route(m.ID)
+		if err != nil {
+			return "", err
+		}
+		if !slices.Contains(ids, m.UserID) {
+			return "", fmt.Errorf("route meter has unknown user")
+		}
+		for _, up := range []bool{true, false} {
+			name := routeName(m.ID, up)
+			if !counters[name] {
+				commands = append(commands, fmt.Sprintf("add counter inet %s %s", TrafficTable, name))
+			}
+		}
+		commands = append(commands,
+			fmt.Sprintf("add rule inet %s output meta l4proto { tcp, udp } meta mark 0x%08x ct mark set meta mark counter name %s counter name %s", TrafficTable, mark, routeName(m.ID, true), counterName(m.UserID, true)),
+			fmt.Sprintf("add rule inet %s input meta l4proto { tcp, udp } ct direction reply ct mark 0x%08x counter name %s counter name %s", TrafficTable, mark, routeName(m.ID, false), counterName(m.UserID, false)))
+	}
 	names := make([]string, 0, len(counters))
 	for name := range counters {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		if !keep[name] {
+		if _, _, retained := routeCounter(name); !keep[name] && !retained {
 			commands = append(commands, "delete counter inet "+TrafficTable+" "+name)
 		}
 	}
 	return strings.Join(commands, "\n"), nil
 }
 
-func (m *Manager) syncTraffic(ctx context.Context, desired []int64) error {
+func (m *Manager) syncTraffic(ctx context.Context, desired []int64, meters ...RouteMeter) error {
 	if _, err := m.runner.LookPath("nft"); err != nil {
 		return fmt.Errorf("nftables is required; install nftables and retry")
 	}
@@ -150,7 +196,7 @@ func (m *Manager) syncTraffic(ctx context.Context, desired []int64) error {
 	if err != nil {
 		return fmt.Errorf("list traffic inventory: %w", err)
 	}
-	batch, err := trafficBatch(raw, desired)
+	batch, err := trafficBatch(raw, desired, meters...)
 	if err != nil || batch == "" {
 		return err
 	}
@@ -163,6 +209,9 @@ func (m *Manager) syncTraffic(ctx context.Context, desired []int64) error {
 // ParseCounters accepts unsigned kernel byte counters, saturating at the DB's
 // int64 limit. Incomplete pairs/duplicate names must not advance baselines.
 func ParseCounters(raw []byte) ([]Counter, error) {
+	return parseCounters(raw, false)
+}
+func parseCounters(raw []byte, routes bool) ([]Counter, error) {
 	var state trafficRuleset
 	if json.Unmarshal(raw, &state) != nil || state.NFTables == nil {
 		return nil, fmt.Errorf("invalid nft counter response; check nftables and retry apply")
@@ -174,7 +223,14 @@ func ParseCounters(raw []byte) ([]Counter, error) {
 		if c == nil || c.Family != "inet" || c.Table != TrafficTable {
 			continue
 		}
-		id, up, err := counterUser(c.Name)
+		id, up, isRoute := routeCounter(c.Name)
+		var err error
+		if !isRoute {
+			id, up, err = counterUser(c.Name)
+		}
+		if err == nil && routes != isRoute {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -193,8 +249,12 @@ func ParseCounters(raw []byte) ([]Counter, error) {
 		values[id] = v
 	}
 	result := make([]Counter, 0, len(values))
+	name := counterName
+	if routes {
+		name = routeName
+	}
 	for id, value := range values {
-		if !seen[counterName(id, true)] || !seen[counterName(id, false)] {
+		if !seen[name(id, true)] || !seen[name(id, false)] {
 			return nil, fmt.Errorf("missing traffic counter pair; retry apply")
 		}
 		result = append(result, value)
@@ -204,6 +264,12 @@ func ParseCounters(raw []byte) ([]Counter, error) {
 }
 
 func ReadCounters(ctx context.Context, runner host.Runner) ([]Counter, error) {
+	return readCounters(ctx, runner, false)
+}
+func ReadRouteCounters(ctx context.Context, runner host.Runner) ([]Counter, error) {
+	return readCounters(ctx, runner, true)
+}
+func readCounters(ctx context.Context, runner host.Runner, routes bool) ([]Counter, error) {
 	if runner == nil {
 		runner = host.Native{}
 	}
@@ -211,5 +277,5 @@ func ReadCounters(ctx context.Context, runner host.Runner) ([]Counter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read traffic counters: check nftables/NET_ADMIN permissions and retry apply: %w", err)
 	}
-	return ParseCounters(raw)
+	return parseCounters(raw, routes)
 }

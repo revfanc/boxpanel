@@ -93,7 +93,7 @@ func TestRemoteInboundsDoNotAffectLocalApply(t *testing.T) {
 		t.Fatal("remote inbound changed local config")
 	}
 	plan := f.fw.calls[len(f.fw.calls)-1].desired
-	if !reflect.DeepEqual(plan, firewall.Plan{Ports: []firewall.Port{{Port: 8443, Proto: "udp"}}, TrafficUsers: []int64{1}}) {
+	if !reflect.DeepEqual(plan, firewall.Plan{Ports: []firewall.Port{{Port: 8443, Proto: "udp"}}, TrafficUsers: []int64{1}, RouteMeters: []firewall.RouteMeter{{ID: 1, UserID: 1}}}) {
 		t.Fatal("remote inbound changed local plan", plan)
 	}
 	if err := f.m.Apply(ctx, func(ctx context.Context, tx *sql.Tx) error {

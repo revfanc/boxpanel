@@ -74,7 +74,11 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build config: %w", err)
 	}
-	routes, err := compileInboundRoutes(&cfg, snapshot, inbounds)
+	routeInputs := inbounds
+	if opts.RouteMeters != nil {
+		routeInputs = nil
+	}
+	routes, err := compileInboundRoutes(&cfg, snapshot, routeInputs)
 	if err != nil {
 		return nil, fmt.Errorf("build inbound routing: %w", err)
 	}
@@ -82,23 +86,29 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 	if snapshot.BlockBittorrent {
 		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Protocol: "bittorrent", Action: "reject"})
 	}
-	if (exit != nil || len(routes) > 0) && len(userTags) > 0 {
+	if (opts.RouteMeters != nil || exit != nil || len(routes) > 0) && len(userTags) > 0 {
 		// Reject literal private destinations even when all user traffic uses the exit.
 		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Inbound: userTags, IPIsPrivate: true, Action: "reject"})
 	}
-	for _, user := range users {
-		tag := UserOutboundTag(user.ID)
-		outbound := outboundConfig{Type: "direct", Tag: tag}
-		if opts.UserRoutingMarks {
-			mark, err := fwmark.User(user.ID)
-			if err != nil {
-				return nil, fmt.Errorf("build config: user %d: %w", user.ID, err)
-			}
-			outbound.RoutingMark = mark
+	if opts.RouteMeters != nil {
+		if err := addMeteredRoutes(&cfg, snapshot, opts, inbounds, users); err != nil {
+			return nil, fmt.Errorf("build route meters: %w", err)
 		}
-		cfg.Outbounds = append(cfg.Outbounds, outbound)
-		addUserExitRoute(&cfg, exit, split, snapshot.ExitProbe, outbound.RoutingMark, user, inheritTags)
-		addInboundUserRoutes(&cfg, routes, user, outbound.RoutingMark)
+	} else {
+		for _, user := range users {
+			tag := UserOutboundTag(user.ID)
+			outbound := outboundConfig{Type: "direct", Tag: tag}
+			if opts.UserRoutingMarks {
+				mark, err := fwmark.User(user.ID)
+				if err != nil {
+					return nil, fmt.Errorf("build config: user %d: %w", user.ID, err)
+				}
+				outbound.RoutingMark = mark
+			}
+			cfg.Outbounds = append(cfg.Outbounds, outbound)
+			addUserExitRoute(&cfg, exit, split, snapshot.ExitProbe, outbound.RoutingMark, user, inheritTags)
+			addInboundUserRoutes(&cfg, routes, user, outbound.RoutingMark)
+		}
 	}
 	// Only locally dialed traffic reaches DNS, including incoming exit links
 	// and direct fallback. Check the resolved addresses before any direct route.
@@ -109,8 +119,10 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 	if len(forwardTags) > 0 {
 		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Inbound: forwardTags, Action: "route", Outbound: exitlink.ForwardTag})
 	}
-	for _, user := range users {
-		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{AuthUser: []string{user.Name}, Action: "route", Outbound: UserOutboundTag(user.ID)})
+	if opts.RouteMeters == nil {
+		for _, user := range users {
+			cfg.Route.Rules = append(cfg.Route.Rules, routeRule{AuthUser: []string{user.Name}, Action: "route", Outbound: UserOutboundTag(user.ID)})
+		}
 	}
 	encoded, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

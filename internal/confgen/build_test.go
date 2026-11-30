@@ -65,6 +65,13 @@ func TestServerGolden(t *testing.T) {
 		change func(*Snapshot, *Options)
 	}
 	cases := []goldenCase{
+		{"vless_metered", func(s *Snapshot, o *Options) {
+			s.Inbounds = s.Inbounds[1:2]
+			o.RouteMeters = map[MeterKey]int64{}
+			for _, key := range MeterKeys(*s, o.Now.Unix()) {
+				o.RouteMeters[key] = key.UserID
+			}
+		}},
 		{"vless", func(s *Snapshot, _ *Options) { s.Inbounds = s.Inbounds[1:2] }},
 		{"hysteria2", func(s *Snapshot, _ *Options) { s.Inbounds = s.Inbounds[:1] }},
 		{"dual", func(_ *Snapshot, _ *Options) {}},
@@ -114,6 +121,14 @@ func TestServerGolden(t *testing.T) {
 		}},
 		{"exit_all", func(s *Snapshot, _ *Options) { configureExit(s, exitlink.All, exitlink.Block, false) }},
 		{"exit_blocked", func(s *Snapshot, _ *Options) { configureExit(s, exitlink.Split, exitlink.Block, true) }},
+		{"route_meters", func(s *Snapshot, o *Options) {
+			configureExit(s, exitlink.Split, exitlink.Fallback, true)
+			s.Exit.Outgoing.Rules = exitlink.Rules{Domains: []string{"fallback.example.org"}}
+			o.RouteMeters = map[MeterKey]int64{}
+			for i, k := range MeterKeys(*s, o.Now.Unix()) {
+				o.RouteMeters[k] = int64(i + 1)
+			}
+		}},
 		{"exit_fallback", func(s *Snapshot, _ *Options) { configureExit(s, exitlink.All, exitlink.Fallback, true) }},
 	}
 	for _, protocol := range []string{"socks5", "http", "https"} {

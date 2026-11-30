@@ -275,6 +275,25 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 			}
 		}
 	}
+	if opts.UserRoutingMarks && len(desired.Ports) > 0 {
+		opts.RouteMeters = map[confgen.MeterKey]int64{}
+		for _, key := range confgen.MeterKeys(current, opts.Now.Unix()) {
+			var id int64
+			err := tx.QueryRowContext(ctx, "SELECT id FROM route_meters WHERE inbound_id=? AND inbound_tag=? AND user_id=? AND target=?", key.InboundID, key.Tag, key.UserID, key.Target).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				var result sql.Result
+				result, err = tx.ExecContext(ctx, "INSERT INTO route_meters(inbound_id,inbound_tag,user_id,target) VALUES(?,?,?,?)", key.InboundID, key.Tag, key.UserID, key.Target)
+				if err == nil {
+					id, err = result.LastInsertId()
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("allocate route meter: %w", err)
+			}
+			opts.RouteMeters[key] = id
+			desired.RouteMeters = append(desired.RouteMeters, firewall.RouteMeter{ID: id, UserID: key.UserID})
+		}
+	}
 	secrets = append(secrets, opts.ClashAPISecret)
 	config, err := confgen.Build(current, opts)
 	if err != nil {
@@ -540,6 +559,12 @@ func (m *Manager) removePending() error {
 }
 func unionPlan(a, b firewall.Plan) firewall.Plan {
 	p := firewall.Plan{Ports: slices.Clone(a.Ports), Hops: slices.Clone(a.Hops), TrafficUsers: slices.Clone(a.TrafficUsers), ExitPorts: firewall.MergeExitPorts(a.ExitPorts, b.ExitPorts)}
+	p.RouteMeters = slices.Clone(a.RouteMeters)
+	for _, m := range b.RouteMeters {
+		if !slices.Contains(p.RouteMeters, m) {
+			p.RouteMeters = append(p.RouteMeters, m)
+		}
+	}
 	for _, port := range b.Ports {
 		if !slices.Contains(p.Ports, port) {
 			p.Ports = append(p.Ports, port)

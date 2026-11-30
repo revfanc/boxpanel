@@ -79,3 +79,33 @@ func TestTrafficHistoryWindowsAndScopes(t *testing.T) {
 	f.call(t, "GET", server+"?range=1y", "", 400)
 	f.call(t, "GET", "servers/999/traffic/history", "", 404)
 }
+
+func TestRouteHistoryGroups(t *testing.T) {
+	f := newResources(t, false)
+	now := time.Now().UTC()
+	ctx := t.Context()
+	tx, err := f.conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, r := range []struct {
+		in          int
+		tag, target string
+		up          int
+	}{{1, "eu", "direct", 20}, {1, "eu", "fallback/media", 6}, {2, "us", "media", 40}} {
+		_, err = tx.Exec("INSERT INTO route_hours(server_id,bucket,inbound_id,inbound_tag,target,up,down) VALUES(1,?,?,?,?,?,1)", now.Truncate(time.Hour).Unix(), r.in, r.tag, r.target, r.up)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range []struct {
+		metric, label string
+		total         int64
+	}{{"inbound", "eu (#1)", 26}, {"outbound", "fallback/media", 6}, {"outbound", "", 66}} {
+		series, err := readTrafficHistory(ctx, tx, false, 1, v.metric, now, 3600, 24, v.label)
+		if err != nil || len(series.Dimensions) < 2 || series.Points[23].Usage == nil || series.Points[23].Usage.Up != v.total {
+			t.Fatal(v, series, err)
+		}
+	}
+}

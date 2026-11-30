@@ -49,10 +49,10 @@ func TestKernelTrafficCounters(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New(Options{OS: "linux", Runner: native})
-	if err := m.syncTraffic(ctx, []int64{1, 2}); err != nil {
+	if err := m.syncTraffic(ctx, []int64{1, 2}, RouteMeter{ID: 4, UserID: 1}); err != nil {
 		t.Fatal(err)
 	}
-	mark, _ := fwmark.User(1)
+	mark, _ := fwmark.Route(4)
 	dialer := net.Dialer{Timeout: time.Second, Control: func(_, _ string, raw syscall.RawConn) error {
 		var err error
 		if e := raw.Control(func(fd uintptr) { err = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, int(mark)) }); e != nil {
@@ -129,6 +129,10 @@ func TestKernelTrafficCounters(t *testing.T) {
 	before, err := ReadCounters(ctx, native)
 	if err != nil {
 		t.Fatal(err)
+	}
+	routes, err := ReadRouteCounters(ctx, native)
+	if err != nil || len(routes) != 1 || routes[0].UserID != 4 || len(before) != 2 || routes[0].Upload != before[0].Upload || routes[0].Download != before[0].Download {
+		t.Fatal("route and user totals", routes, before, err)
 	}
 	if len(before) != 2 || before[0].Upload < 10240 || before[0].Download < 10240 || before[0].Upload > 40000 || before[0].Download > 40000 || before[1].Upload != 0 || before[1].Download != 0 {
 		t.Fatal("TCP/UDP accounting or user isolation:", before)

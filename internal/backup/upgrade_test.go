@@ -108,7 +108,7 @@ func TestV03RestoreConfigAndSubscriptionGoldens(t *testing.T) {
 		}
 	}
 	stage, restored := stageV03(t, conn, dir)
-	wantGolden(t, apply(t, restored, stage), "../confgen/testdata/vless.golden")
+	wantGolden(t, apply(t, restored, stage), "../confgen/testdata/vless_metered.golden")
 	d := loadSubscription(t, restored, stage)
 	for _, format := range []subscription.Format{subscription.Singbox, subscription.Clash, subscription.Base64} {
 		got, err := subscription.Render(d.Snapshot, format)

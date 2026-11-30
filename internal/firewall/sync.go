@@ -14,11 +14,17 @@ import (
 
 // Plan contains service ports, UDP redirects and traffic user IDs, never credentials.
 // Previous is the last successful plan (plus any interrupted attempt).
+type RouteMeter struct {
+	ID     int64 `json:"id"`
+	UserID int64 `json:"user_id"`
+}
+
 type Plan struct {
-	Ports        []Port     `json:"ports"`
-	Hops         []Hop      `json:"hops"`
-	TrafficUsers []int64    `json:"traffic_users,omitempty"`
-	ExitPorts    []ExitPort `json:"exit_ports,omitempty"`
+	RouteMeters  []RouteMeter `json:"route_meters,omitempty"`
+	Ports        []Port       `json:"ports"`
+	Hops         []Hop        `json:"hops"`
+	TrafficUsers []int64      `json:"traffic_users,omitempty"`
+	ExitPorts    []ExitPort   `json:"exit_ports,omitempty"`
 }
 type Port struct {
 	Port  int    `json:"port"`
@@ -40,6 +46,16 @@ func (p Plan) Validate() error {
 			return fmt.Errorf("duplicate traffic user; restore the firewall plan before retrying")
 		}
 		seen[id] = true
+	}
+	meterIDs := map[int64]bool{}
+	for _, meter := range p.RouteMeters {
+		if _, err := fwmark.Route(meter.ID); err != nil {
+			return err
+		}
+		if !seen[meter.UserID] || meterIDs[meter.ID] {
+			return fmt.Errorf("invalid route meter assignment")
+		}
+		meterIDs[meter.ID] = true
 	}
 	for _, port := range p.Ports {
 		if port.Port < 1 || port.Port > 65535 || (port.Proto != "tcp" && port.Proto != "udp") {
@@ -116,7 +132,7 @@ func (m *Manager) Sync(ctx context.Context, previous, desired Plan) error {
 		return fmt.Errorf("synchronize UDP hopping (check nftables/iptables privileges, then retry): %w", err)
 	}
 	if len(previous.TrafficUsers) > 0 || len(desired.TrafficUsers) > 0 {
-		if err := m.syncTraffic(ctx, desired.TrafficUsers); err != nil {
+		if err := m.syncTraffic(ctx, desired.TrafficUsers, desired.RouteMeters...); err != nil {
 			return fmt.Errorf("synchronize traffic counters (install nftables and check NET_ADMIN privileges, then retry): %w", err)
 		}
 	}

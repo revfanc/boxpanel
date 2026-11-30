@@ -148,9 +148,10 @@ export interface ServerTraffic {
   users: TrafficUser[]
   exit_traffic?: CycleBytes
 }
-export type TrafficMetric = 'interface' | 'user' | 'forwarded'
+export type TrafficMetric = 'interface' | 'user' | 'forwarded' | 'inbound' | 'outbound'
 export type TrafficRange = '24h' | '7d' | '30d'
 export interface TrafficHistory {
+  dimensions?: string[]
   metric: TrafficMetric
   step: number
   as_of: number

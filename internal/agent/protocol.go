@@ -33,7 +33,8 @@ const (
 	ExitProtocol            = 3
 	ExternalProxyProtocol   = 4
 	InboundRoutingProtocol  = 5
-	ProtocolVersion         = InboundRoutingProtocol
+	RouteUsageProtocol      = 6
+	ProtocolVersion         = RouteUsageProtocol
 	MinNodeProtocol         = 2
 	MinMasterProtocol       = 2
 	InterfaceSamplesPath    = Prefix + "/interface-samples"
@@ -191,7 +192,16 @@ func NewerRelease(target, current string) bool {
 	return x > y
 }
 
+type RouteUsage struct {
+	Bucket    int64  `json:"bucket"`
+	InboundID int64  `json:"inbound_id"`
+	Tag       string `json:"tag"`
+	Target    string `json:"target"`
+	Up        int64  `json:"up"`
+	Down      int64  `json:"down"`
+}
 type InterfaceSamples struct {
+	Routes  []RouteUsage      `json:"routes,omitempty"`
 	Samples []InterfaceSample `json:"samples"`
 }
 

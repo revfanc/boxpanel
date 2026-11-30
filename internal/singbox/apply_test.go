@@ -460,7 +460,7 @@ func TestApplyHysteriaCertificatesAndPortPlan(t *testing.T) {
 	if err != nil || len(fingerprints["1"]) != 64 {
 		t.Fatal("fingerprint not saved")
 	}
-	if got := f.fw.calls[0].desired; !reflect.DeepEqual(got, firewall.Plan{Ports: []firewall.Port{{Port: 8443, Proto: "udp"}}, Hops: []firewall.Hop{{Start: 20000, End: 30000, Port: 8443}}, TrafficUsers: []int64{1}}) {
+	if got := f.fw.calls[0].desired; !reflect.DeepEqual(got, firewall.Plan{Ports: []firewall.Port{{Port: 8443, Proto: "udp"}}, Hops: []firewall.Hop{{Start: 20000, End: 30000, Port: 8443}}, TrafficUsers: []int64{1}, RouteMeters: []firewall.RouteMeter{{ID: 1, UserID: 1}}}) {
 		t.Fatalf("wrong plan: %+v", got)
 	}
 	if err := f.m.Startup(context.Background()); err != nil {
@@ -642,7 +642,7 @@ func TestStartupRecoversInterruptedApplyBeforeNewCheck(t *testing.T) {
 	}
 	original := readFile(t, f.path)
 	// Crash after replacement and partial firewall sync, before DB commit.
-	p := pendingApply{ID: "uncommitted", HadConfig: true, Next: firewall.Plan{Ports: []firewall.Port{{Port: 8443, Proto: "udp"}}, Hops: []firewall.Hop{{Start: 20000, End: 30000, Port: 8443}}, TrafficUsers: []int64{1}}}
+	p := pendingApply{ID: "uncommitted", HadConfig: true, Next: firewall.Plan{Ports: []firewall.Port{{Port: 8443, Proto: "udp"}}, Hops: []firewall.Hop{{Start: 20000, End: 30000, Port: 8443}}, TrafficUsers: []int64{1}, RouteMeters: []firewall.RouteMeter{{ID: 1, UserID: 1}}}}
 	raw, _ := json.Marshal(p)
 	for path, data := range map[string][]byte{f.path + ".bak": original, f.path: []byte(`{"crashed":true}`), f.path + ".pending": raw} {
 		if err := os.WriteFile(path, data, 0600); err != nil {

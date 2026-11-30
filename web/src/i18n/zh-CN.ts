@@ -411,7 +411,8 @@ export const zhCN = {
   },
   trafficHistory: {
     title: '流量趋势', metric: '统计口径', range: '时间范围', ranges: { '24h': '最近 24 小时', '7d': '最近 7 天', '30d': '最近 30 天' },
-    metrics: { user: '用户代理流量', interface: '网卡流量', forwarded: '出站转发流量' },
+    dimension: '查看对象', all: '全部', fallback: '故障回退直连 · ', routeHint: '按实际选中的出站套接字计量 TCP 和 UDP 字节。使用 UTC 采样时段，保留节点离线时的采样时间。',
+    metrics: { inbound: '按入站', outbound: '按实际出站', user: '用户代理流量', interface: '网卡流量', forwarded: '出站转发流量' },
     userHint: '上下行按用量入账时间（UTC）汇总。离线节点恢复后补报的用量计入收到报告的时段。',
     interfaceHint: '按网卡采样时间（UTC）汇总。上传是网卡发送字节，下载是接收字节。',
     forwardedHint: '按入账时间（UTC）汇总本机为托管链路转发的字节，包含链路探测。',
