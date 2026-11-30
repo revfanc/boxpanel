@@ -148,8 +148,9 @@ func TestLimitedUserApplyTimeoutHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Allow cold filesystem and database writes to reach the deliberately stalled restart.
 	runner := &deadlineApplyRunner{resourceRunner: f.runner}
-	manager, err := singbox.NewManager(f.conn, singbox.ApplyOptions{OS: "linux", Config: f.config, Runner: runner, Firewall: f.firewall, ApplyTimeout: 50 * time.Millisecond, RecoveryTimeout: time.Second})
+	manager, err := singbox.NewManager(f.conn, singbox.ApplyOptions{OS: "linux", Config: f.config, Runner: runner, Firewall: f.firewall, ApplyTimeout: time.Second, RecoveryTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,11 +160,11 @@ func TestLimitedUserApplyTimeoutHTTP(t *testing.T) {
 	}
 	h := New(service, Options{DB: f.conn, Applier: manager, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	server := httptest.NewUnstartedServer(h)
-	server.Config.WriteTimeout = 2 * time.Second
+	server.Config.WriteTimeout = 4 * time.Second
 	server.Start()
 	defer server.Close()
 	client := server.Client()
-	client.Timeout = 3 * time.Second
+	client.Timeout = 5 * time.Second
 	r, err := http.NewRequest("POST", server.URL+"/api/v1/users", bytes.NewBufferString(`{"name":"limited","traffic_limit":1610612736}`))
 	if err != nil {
 		t.Fatal(err)
@@ -190,8 +191,8 @@ func TestLimitedUserApplyTimeoutHTTP(t *testing.T) {
 		t.Fatal("timed out user was committed")
 	}
 	after, err := os.ReadFile(f.config)
-	if err != nil || !bytes.Equal(before, after) || runner.restarts != 2 {
-		t.Fatal("timeout did not restore original core config")
+	if err != nil || !bytes.Equal(before, after) || !runner.delayed || runner.restarts != 2 {
+		t.Fatalf("timeout rollback: restart phase reached=%t, restarts=%d, original config restored=%t, read error=%v", runner.delayed, runner.restarts, bytes.Equal(before, after), err)
 	}
 }
 
