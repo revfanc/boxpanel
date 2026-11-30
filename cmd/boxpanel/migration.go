@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/app"
-	"github.com/revfanc/boxpanel/internal/backup"
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/host"
 	"github.com/revfanc/boxpanel/internal/migration"
@@ -113,17 +112,13 @@ func receiveMigration(ctx context.Context, p app.Paths, core singboxPaths, sourc
 	transfer, cancel := context.WithTimeout(ctx, migration.Lifetime)
 	defer cancel()
 	fmt.Fprintln(out, "[5/8] 认领令牌并接收旧主控快照")
-	archive, target, expires, err := client.Download(transfer, migration.Claim{Token: token, Secret: secret, PublicIP: publicIP, Version: version})
+	stage, target, expires, err := client.Download(transfer, migration.Claim{Token: token, Secret: secret, PublicIP: publicIP, Version: version}, filepath.Dir(p.DataDir))
 	if err != nil {
 		return err
 	}
 	prepare, cancel := context.WithDeadline(transfer, time.Unix(expires, 0))
 	defer cancel()
-	fmt.Fprintln(out, "[6/8] 校验快照、恢复身份与证书")
-	stage, err := backup.Stage(prepare, archive, filepath.Dir(p.DataDir))
-	if err != nil {
-		return err
-	}
+	fmt.Fprintln(out, "[6/8] 恢复已校验快照的身份与证书")
 	defer os.RemoveAll(stage)
 	defer os.RemoveAll(stage + ".failed")
 	incoming, err := migration.PrepareTarget(prepare, stage, source, target, secret, pin, expires)

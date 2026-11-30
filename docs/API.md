@@ -668,7 +668,7 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
 
 - 旧 GET `/backup` 返回 405。下载 Content-Type 为 application/octet-stream，带 attachment、no-store、nosniff；
   仅返回加密内容，不提供未加密证书/私钥下载。JSON 仍限 8 KiB，拒绝未知/重复/null 字段。
-- 上传备份至多 64 MiB，multipart 总量额外允许 16 KiB，口令最多 1024 字节；只接受上述三个唯一字段。
+- 上传备份至多 256 MiB，multipart 总量额外允许 16 KiB，口令最多 1024 字节；只接受上述三个唯一字段。
   手动解析有界 multipart，不将口令或整个上传写入隐式临时文件。禁止网页恢复本地未加密自动备份。
 - 解密、SHA-256、归档结构、schema、DB 完整性、迁移和证书引用先在 0700 的私有候选目录验证。
   任一步失败不停止服务、不替换现有 DB；错误口令、损坏/截断、危险条目、缺失固定证书统一

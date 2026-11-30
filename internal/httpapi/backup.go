@@ -135,6 +135,8 @@ func (a *api) backupUnavailable(w http.ResponseWriter) {
 }
 func (a *api) backupError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, backup.ErrTooLarge):
+		writeError(w, 413, "backup_too_large", "备份超过大小限制", "数据库快照最多 512 MiB，压缩文件最多 256 MiB。请归档历史数据后重试。")
 	case errors.Is(err, backup.ErrNewer):
 		writeError(w, 400, "backup_schema_newer", "备份来自更新的数据库版本", "请先升级 boxpanel，再恢复此备份。")
 	case errors.Is(err, backup.ErrInvalid):

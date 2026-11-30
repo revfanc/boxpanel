@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -218,40 +219,39 @@ func (c *Client) post(ctx context.Context, path string, in any) (*http.Response,
 	return resp, nil
 }
 
-func (c *Client) Download(ctx context.Context, claim Claim) (backup.Archive, string, int64, error) {
+func (c *Client) Download(ctx context.Context, claim Claim, parent string) (string, string, int64, error) {
 	resp, err := c.post(ctx, "/claim", claim)
 	if err != nil {
-		return backup.Archive{}, "", 0, err
+		return "", "", 0, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return backup.Archive{}, "", 0, ErrToken
+		return "", "", 0, ErrToken
 	case http.StatusConflict:
-		return backup.Archive{}, "", 0, ErrBusy
+		return "", "", 0, ErrBusy
 	case http.StatusUpgradeRequired:
-		return backup.Archive{}, "", 0, ErrVersion
+		return "", "", 0, ErrVersion
 	case http.StatusUnprocessableEntity:
-		return backup.Archive{}, "", 0, ErrAddress
+		return "", "", 0, ErrAddress
 	default:
-		return backup.Archive{}, "", 0, fmt.Errorf("旧主控未能提供迁移快照（HTTP %d），请查看旧主控日志后重试", resp.StatusCode)
+		return "", "", 0, fmt.Errorf("旧主控未能提供迁移快照（HTTP %d），请查看旧主控日志后重试", resp.StatusCode)
 	}
 	target := resp.Header.Get(HeaderTarget)
 	expires, parseErr := strconv.ParseInt(resp.Header.Get(HeaderExpires), 10, 64)
 	if parseErr != nil || expires <= 0 || target == "" || resp.ContentLength > backup.MaxSize {
-		return backup.Archive{}, "", 0, backup.ErrInvalid
+		return "", "", 0, backup.ErrInvalid
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, backup.MaxSize+1))
-	if err != nil || resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
-		return backup.Archive{}, "", 0, fmt.Errorf("迁移快照传输中断，请检查网络并在旧主控生成新命令")
+	stage, manifest, err := backup.StageSnapshot(ctx, parent, resp.Body)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("读取迁移快照失败，请检查连接并重新迁移: %w", err)
 	}
-	defer clear(data)
-	a, err := backup.Decode(data, "", false)
-	if err == nil && a.Manifest.Version != claim.Version {
-		err = ErrVersion
+	if manifest.Version != claim.Version {
+		os.RemoveAll(stage)
+		return "", "", 0, ErrVersion
 	}
-	return a, target, expires, err
+	return stage, target, expires, nil
 }
 
 func (c *Client) ReportReady(ctx context.Context, in Ready) error {

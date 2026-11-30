@@ -585,7 +585,7 @@ T7.1 的 Clash `/connections` 快照在真机 20 MB 下载中只计到约 26%，
   scrypt 固定 N=32768、r=8、p=1，导出 32 字节密钥；不接受文件指定的任意 KDF 资源参数。
   使用现有 x/crypto/scrypt、chacha20poly1305.NewX；盐/nonce 均来自 crypto/rand。
   口令至少 12 个 Unicode 字符且不超过 1024 UTF-8 字节，不 trim、不保存，不通过进程参数传递。
-- 输入上限 64 MiB，解压总量 256 MiB，至多 512 个数据文件加一份 manifest；单文件不超过 64 MiB，
+- 输入上限 256 MiB，解压总量 576 MiB（含 tar 头与填充），至多 512 个数据文件加一份 manifest。数据库不超过 512 MiB，每个证书文件不超过 64 MiB，
   manifest 不超过 128 KiB。拒绝重复路径、路径穿越、绝对/Windows 路径、反斜杠、链接、目录、设备等非普通条目。
   要求 gzip CRC/尾部完整，拒绝多流/额外尾随内容；每个数据文件与 manifest 一一对应且 SHA-256 匹配。
 - 本任务采用可迁移的标准目录布局：DB 为 `<data-dir>/boxpanel.db`，所有证书在 `<data-dir>/certs/`，

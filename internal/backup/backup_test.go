@@ -632,3 +632,71 @@ func TestRevisionedHysteriaMaterialRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLargeDatabaseBackupRestoreAndMigration(t *testing.T) {
+	ctx := t.Context()
+	dir, conn := fixture(t)
+	// Incompressible rows exercise the old wire limit as well as the SQLite limit.
+	if _, err := conn.Exec(`CREATE TABLE sample_payload(id INTEGER PRIMARY KEY,data BLOB);
+ WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<66)
+ INSERT INTO sample_payload SELECT n,randomblob(1048576) FROM seq;
+ INSERT INTO sample_payload VALUES(67,zeroblob(31457280))`); err != nil {
+		t.Fatal(err)
+	}
+	var marker string
+	if err := conn.QueryRow("SELECT hex(substr(data,1,32)) FROM sample_payload WHERE id=66").Scan(&marker); err != nil {
+		t.Fatal(err)
+	}
+	temp := t.TempDir()
+	file, err := os.Create(filepath.Join(temp, "migration.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSnapshot(ctx, file, conn, filepath.Join(dir, "certs"), "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil || info.Size() <= 64<<20 {
+		t.Fatal("fixture below legacy transfer limit", err)
+	}
+	stage, _, err := StageSnapshot(ctx, temp, file)
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string) {
+		t.Helper()
+		db, err := app.OpenExisting(ctx, filepath.Join(path, "boxpanel.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var got string
+		var size int64
+		if err := db.QueryRow("SELECT sum(length(data)),(SELECT hex(substr(data,1,32)) FROM sample_payload WHERE id=66) FROM sample_payload").Scan(&size, &got); err != nil || size != 96<<20 || got != marker {
+			t.Fatal(size, err)
+		}
+	}
+	check(stage)
+	data, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := Encrypt(data, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := StageEncoded(ctx, temp, encrypted, testPass, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(temp, "restored")
+	ok := func(context.Context) error { return nil }
+	if _, err := Restore(ctx, target, restored, Hooks{Stop: ok, Apply: ok, Start: ok, Recover: func(context.Context, bool) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	check(target)
+}

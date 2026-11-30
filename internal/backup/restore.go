@@ -1,10 +1,12 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,12 +20,38 @@ import (
 // Stage validates/migrates only a private sibling directory. No live database is
 // opened or replaced. The returned directory belongs to the caller.
 func Stage(ctx context.Context, a Archive, parent string) (string, error) {
-	if a.Manifest.Schema > db.CurrentSchema() {
-		return "", ErrNewer
+	dir, _, err := stage(ctx, parent, func(string) (Archive, error) { return a, nil })
+	return dir, err
+}
+
+// StageEncoded authenticates an uploaded backup before streaming its database
+// directly into a private sibling directory.
+func StageEncoded(ctx context.Context, parent string, data []byte, pass string, encrypted bool) (string, Manifest, error) {
+	payload, err := openPayload(data, pass, encrypted)
+	if err != nil {
+		return "", Manifest{}, err
 	}
+	return StageSnapshot(ctx, parent, bytes.NewReader(payload))
+}
+func StageSnapshot(ctx context.Context, parent string, input io.Reader) (string, Manifest, error) {
+	return stage(ctx, parent, func(dir string) (Archive, error) {
+		file, err := os.OpenFile(filepath.Join(dir, "boxpanel.db"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return Archive{}, err
+		}
+		a, err := unpack(input, file)
+		closeErr := file.Close()
+		if err != nil {
+			return Archive{}, err
+		}
+		return a, closeErr
+	})
+}
+func stage(ctx context.Context, parent string, load func(string) (Archive, error)) (string, Manifest, error) {
+	var m Manifest
 	dir, err := os.MkdirTemp(parent, ".boxpanel-restore-")
 	if err != nil {
-		return "", fmt.Errorf("stage restore: %w", err)
+		return "", m, fmt.Errorf("stage restore: %w", err)
 	}
 	ok := false
 	defer func() {
@@ -32,85 +60,93 @@ func Stage(ctx context.Context, a Archive, parent string) (string, error) {
 		}
 	}()
 	if err = os.Mkdir(filepath.Join(dir, "certs"), 0700); err != nil {
-		return "", err
+		return "", m, err
+	}
+	a, err := load(dir)
+	if err != nil {
+		return "", m, err
+	}
+	m = a.Manifest
+	if m.Schema > db.CurrentSchema() {
+		return "", m, ErrNewer
 	}
 	for n, b := range a.Files {
 		// Decode is normally the entry point, but keep Stage independently confined.
 		if n != "boxpanel.db" && (filepath.Dir(n) != "certs" || filepath.Base(n) == ".." || filepath.Base(n) == ".") {
-			return "", ErrInvalid
+			return "", m, ErrInvalid
 		}
 		if err = os.WriteFile(filepath.Join(dir, n), b, 0600); err != nil {
-			return "", fmt.Errorf("stage restore file: %w", err)
+			return "", m, fmt.Errorf("stage restore file: %w", err)
 		}
 	}
 	uri := url.URL{Scheme: "file", Path: filepath.Join(dir, "boxpanel.db"), RawQuery: "mode=ro"}
 	inspect, e := sql.Open("sqlite", uri.String())
 	if e != nil {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	var originalSchema, count int
 	e = inspect.QueryRowContext(ctx, "SELECT max(version), count(*) FROM schema_migrations").Scan(&originalSchema, &count)
 	inspect.Close()
 	if originalSchema > db.CurrentSchema() {
-		return "", ErrNewer
+		return "", m, ErrNewer
 	}
 	if e != nil || originalSchema != a.Manifest.Schema || count != originalSchema {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	conn, err := app.OpenExisting(ctx, filepath.Join(dir, "boxpanel.db"))
 	if err != nil {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	defer conn.Close()
 	var schema int
 	if err = conn.QueryRowContext(ctx, "SELECT max(version) FROM schema_migrations").Scan(&schema); err != nil || schema != db.CurrentSchema() {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	var integrity string
 	if err = conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	bad := rows.Next()
 	rowErr := rows.Err()
 	rows.Close()
 	if bad || rowErr != nil {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	cfg, err := app.LoadConfig(ctx, conn)
 	if err != nil || cfg.PublicHost != a.Manifest.PublicHost {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	if err = validateMaterials(ctx, conn, a.Files); err != nil {
-		return "", err
+		return "", m, err
 	}
 	if _, err = app.AdminUsername(ctx, conn); err != nil {
-		return "", ErrInvalid
+		return "", m, ErrInvalid
 	}
 	if _, err = conn.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
-		return "", fmt.Errorf("revoke restored sessions: %w", err)
+		return "", m, fmt.Errorf("revoke restored sessions: %w", err)
 	}
 	if _, err = conn.ExecContext(ctx, "DELETE FROM agent_join_tokens"); err != nil {
-		return "", fmt.Errorf("revoke restored agent join tokens: %w", err)
+		return "", m, fmt.Errorf("revoke restored agent join tokens: %w", err)
 	}
 	if err = db.ClearMasterMigration(ctx, conn); err != nil {
-		return "", fmt.Errorf("clear restored migration state: %w", err)
+		return "", m, fmt.Errorf("clear restored migration state: %w", err)
 	}
 	// Flush staged WAL before publishing. No open connection crosses the rename.
 	if _, err = conn.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		return "", err
+		return "", m, err
 	}
 	if err = conn.Close(); err != nil {
-		return "", err
+		return "", m, err
 	}
 	if err = syncTree(dir); err != nil {
-		return "", err
+		return "", m, err
 	}
 	ok = true
-	return dir, nil
+	return dir, m, nil
 }
 
 // Hooks are deliberately outside database transactions. Stop must stop/wait for
