@@ -26,7 +26,7 @@ export function RoutingEditor({serverID, value, onChange}: {
   const data = settings.data
   const options = [{value:'direct',label:ex.directTarget},
     ...(data?.has_default ? [{value:'default',label:ex.defaultResource}] : []),
-    ...(data?.outbounds ?? []).map(name => ({value:name,label:name}))]
+    ...Array.from(new Set([...(data?.outbounds ?? []), ...(data?.shared_outbounds ?? [])])).map(name => ({value:name,label:name}))]
   const choices = (selected: string) => options.some(option => option.value === selected)
     ? options : [...options,{value:selected,label:ex.missing(selected),disabled:true}]
   function updateRule(index: number, step: Step) {

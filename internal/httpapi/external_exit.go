@@ -36,7 +36,7 @@ func resolveExternal(ctx context.Context, q proxyReader, id int64, name string, 
 	var local bool
 	var protocol int
 	var saved sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT s.is_local,s.protocol,l.external_proxy FROM servers s LEFT JOIN exit_links l ON l.entry_id=s.id AND l.name=? WHERE s.id=? AND s.status<>'removed'`, name, id).Scan(&local, &protocol, &saved)
+	err := q.QueryRowContext(ctx, `SELECT s.is_local,s.protocol,coalesce(l.external_proxy,(SELECT external_proxy FROM shared_outbounds WHERE name=?)) FROM servers s LEFT JOIN exit_links l ON l.entry_id=s.id AND l.name=? WHERE s.id=? AND s.status<>'removed'`, name, name, id).Scan(&local, &protocol, &saved)
 	if err != nil {
 		return exitlink.Proxy{}, false, fmt.Errorf("read external exit entry: %w", err)
 	}

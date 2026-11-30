@@ -418,7 +418,7 @@ export const zhCN = {
     empty: '所选时段暂无记录。', details: '查看逐时段明细', time: '时段（UTC）', noRecord: '无记录',
   },
   exitServers: {
-    title: '出站设置', selectResource: '当前出站', defaultResource: '服务器默认出站', name: '新出站名称', add: '添加出站',
+    title: '出站设置', share: '共享给其他服务器的入站；修改后同步到所有引用此出站的服务器', sharedDelete: '删除会移除各服务器上的此共享出站。请先修改引用它的入站策略。', selectResource: '当前出站', defaultResource: '服务器默认出站', name: '新出站名称', add: '添加出站',
     nameHint: '使用字母、数字、空格、短横线或下划线，最多 64 字节。', unconfigured: '待配置',
     routing: '路由策略', inherit: '沿用服务器默认策略', directTarget: '本机直连', defaultTarget: '未匹配时使用',
     ruleTarget: '匹配时使用', addRule: '添加匹配规则', removeRule: '移除规则', moveUp: '上移', ruleNumber: (n: number) => '规则 ' + n,
@@ -464,7 +464,7 @@ export const zhCN = {
     disabled: '出站已停用。',
     saved: '出站设置已保存。',
     direct: '入口直连',
-    states: { syncing: '等待两端同步', checking: '正在探测', available: '出站可用', unavailable: '出站不可用 · 已阻断', fallback: '出站不可用 · 已回退直连', stale: '探测结果已过期', upgrade_required: '需升级节点', policy_pending: '出站策略待生效' },
+    states: { detached: '共享出站 · 本机尚未使用', syncing: '等待两端同步', checking: '正在探测', available: '出站可用', unavailable: '出站不可用 · 已阻断', fallback: '出站不可用 · 已回退直连', stale: '探测结果已过期', upgrade_required: '需升级节点', policy_pending: '出站策略待生效' },
     reasons: { upgrade_required: '需升级节点', pending: '等待首次心跳', address_required: '等待公网 IP 探测', address_family: 'IP 地址族不同', ports_pending: '等待端口信息' },
     checked: (time: string) => `最近探测 ${time}`,
     cloudFirewall: (port: number, address: string) => `若出口使用云安全组，请仅向 ${address} 放行 TCP 和 UDP ${port}。`,

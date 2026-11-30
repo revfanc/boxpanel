@@ -122,7 +122,7 @@ type inboundInput struct {
 }
 
 // Omitted preserves the current policy. The string "inherit" explicitly restores inheritance.
-func (input inboundInput) setRoute(ctx context.Context, tx *sql.Tx, in *inboundRecord, moved bool) error {
+func (a *api) setRoute(input inboundInput, ctx context.Context, tx *sql.Tx, in *inboundRecord, moved bool) error {
 	if input.RoutePolicy == nil {
 		if moved && in.RoutePolicy != nil {
 			return invalid("route_policy", "迁移入站时请重新选择目标服务器的路由策略。")
@@ -162,7 +162,9 @@ func (input inboundInput) setRoute(ctx context.Context, tx *sql.Tx, in *inboundR
 			return fmt.Errorf("verify selected outbound: %w", err)
 		}
 		if !exists {
-			return invalid("route_policy", "所选出站不存在，请在此服务器的出站页添加，或重新选择已有出站。")
+			if err := a.attachShared(ctx, tx, in.ServerID, name); err != nil {
+				return err
+			}
 		}
 	}
 	raw, err := json.Marshal(policy)
@@ -262,7 +264,33 @@ func (a *api) writeInbound(w http.ResponseWriter, r *http.Request, local bool, m
 	}
 	conn, err := a.writeDB()
 	if err == nil {
-		err = transactInbound(r.Context(), conn, mutate)
+		err = transactInbound(r.Context(), conn, func(ctx context.Context, tx *sql.Tx) error {
+			// Attaching a shared managed target can add a local listener even
+			// when the user inbound itself belongs to a remote node.
+			count := func() (int, error) {
+				var n int
+				err := tx.QueryRowContext(ctx, "SELECT count(*) FROM exit_links WHERE exit_id=(SELECT id FROM servers WHERE is_local=1)").Scan(&n)
+				return n, err
+			}
+			before, err := count()
+			if err != nil {
+				return err
+			}
+			if err := mutate(ctx, tx); err != nil {
+				return err
+			}
+			after, err := count()
+			if err != nil {
+				return err
+			}
+			if after != before {
+				return errApplyLocalExit
+			}
+			return nil
+		})
+		if errors.Is(err, errApplyLocalExit) {
+			return a.applyResource(w, r, mutate)
+		}
 	}
 	if err != nil {
 		a.resourceError(w, err)
@@ -366,7 +394,7 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 		if err := patch.patch(&in); err != nil {
 			return err
 		}
-		if err := input.setRoute(ctx, tx, &in, false); err != nil {
+		if err := a.setRoute(input, ctx, tx, &in, false); err != nil {
 			return err
 		}
 		if err := validateInbound(in, server.local); err != nil {
@@ -482,7 +510,7 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 		if err := patchInbound(&in, input, target); err != nil {
 			return err
 		}
-		if err := input.setRoute(ctx, tx, &in, previous.ServerID != in.ServerID); err != nil {
+		if err := a.setRoute(input, ctx, tx, &in, previous.ServerID != in.ServerID); err != nil {
 			return err
 		}
 		if err := validateInbound(in, target.local); err != nil {

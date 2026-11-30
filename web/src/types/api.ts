@@ -158,7 +158,7 @@ export interface TrafficHistory {
 }
 export type ExitPreset = 'ai' | 'streaming'
 export type ExitFailure = 'block' | 'direct'
-export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'fallback' | 'stale' | 'upgrade_required' | 'policy_pending'
+export type ExitLinkStatus = 'detached' | 'syncing' | 'checking' | 'available' | 'unavailable' | 'fallback' | 'stale' | 'upgrade_required' | 'policy_pending'
 export type ExitUnavailable = 'upgrade_required' | 'pending' | 'address_required' | 'address_family' | 'ports_pending'
 export interface ExitSettings {
   exit_server_id: number
@@ -179,6 +179,7 @@ export interface InboundRoutePolicy {
   rules: { match: ExitSettings['rules']; outbound: string }[]
 }
 export interface ServerExit {
+  shared_outbounds?: string[]
   routing_supported?: boolean
   outbounds?: string[]
   has_default?: boolean

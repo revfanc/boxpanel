@@ -70,11 +70,11 @@ export function ServerExitTab({ serverID }: { serverID: number }) {
       {data.routing_supported && <div className="grid gap-3">
         <Label htmlFor={selector}>{ex.selectResource}</Label>
         <ChoiceSelect id={selector} value={name || 'default'} onChange={(value) => setName(value === 'default' ? '' : value)}
-          options={[{value:'default',label:ex.defaultResource}, ...Array.from(new Set([...(data.outbounds ?? []), ...(name ? [name] : [])])).map(value => ({value,label:value}))]} />
+          options={[{value:'default',label:ex.defaultResource}, ...Array.from(new Set([...(data.outbounds ?? []), ...(data.shared_outbounds ?? []), ...(name ? [name] : [])])).map(value => ({value,label:value}))]} />
         <div className="flex flex-wrap items-end gap-2">
           <Field label={ex.name} value={draftName} hint={ex.nameHint} onChange={e => setDraftName(e.target.value)} />
           <Button type="button" variant="outline" disabled={!/^[\p{L}\p{N}_ -]+$/u.test(draftName.trim()) || new TextEncoder().encode(draftName.trim()).length > 64 ||
-            ['direct','default',...(data.outbounds ?? [])].includes(draftName.trim()) || (data.outbounds?.length ?? 0)>=16}
+            ['direct','default',...(data.outbounds ?? []),...(data.shared_outbounds ?? [])].includes(draftName.trim()) || (data.outbounds?.length ?? 0)>=16}
             onClick={() => {setName(draftName.trim());setDraftName('')}}>{ex.add}</Button>
         </div>
       </div>}
@@ -90,7 +90,7 @@ export function ServerExitTab({ serverID }: { serverID: number }) {
       {!data.supported && <Notice>{ex.needsUpgrade}</Notice>}
       {(data.supported || data.link) && <ExitPolicyForm key={serverID + ":" + name} data={data} name={name} onRemoved={() => setName('')} />}
     </Panel>
-    {data.link && !data.link.external_proxy && data.address && <details className="space-y-3 rounded-xl border px-5 py-4">
+    {data.link && state !== 'detached' && !data.link.external_proxy && data.address && <details className="space-y-3 rounded-xl border px-5 py-4">
       <summary className="cursor-pointer font-medium">{ex.network}</summary>
       <p className="text-sm">{ex.cloudFirewall(data.link.port, data.address)}</p>
     </details>}
@@ -113,6 +113,8 @@ function ExitPolicyForm({ data, name, onRemoved }: { data: ServerExit; name: str
   const external = target === 'external'
   const savedProxy = data.link?.external_proxy
   const [draft, setDraft] = useState<ProxyDraft | null>(null)
+  const shared = data.shared_outbounds?.includes(name) ?? false
+  const [publish, setPublish] = useState(false)
   const proxy = draft ?? proxyDefaults(savedProxy)
   const reuse = !!savedProxy?.has_password && !proxy.password && proxy.host.trim().toLowerCase() === savedProxy.host &&
     Number(proxy.port) === savedProxy.port && proxy.type === savedProxy.type && proxy.username === savedProxy.username
@@ -151,6 +153,7 @@ function ExitPolicyForm({ data, name, onRemoved }: { data: ServerExit; name: str
       return
     }
     const body = {
+      ...(name && publish ? {shared:true} : {}),
       ...(external ? { external_proxy: proxyBody } : { exit_server_id: Number(value.target) }), mode: name ? 'all' : value.mode, failure: value.failure,
       rules: name ? { presets: [], domains: [], domain_suffixes: [] } : { presets: value.presets, domains: domains(value.domains), domain_suffixes: domains(value.suffixes) },
     }
@@ -183,6 +186,7 @@ function ExitPolicyForm({ data, name, onRemoved }: { data: ServerExit; name: str
         {errors.target && <p className="text-sm text-destructive" role="alert">{errors.target.message}</p>}
       </div>
 
+      {name && <Label><Checkbox checked={shared || publish} disabled={shared} onCheckedChange={value => setPublish(value === true)} />{ex.share}</Label>}
       {!external && !data.address && <Notice>{ex.addressRequired}</Notice>}
       {external && <fieldset className="space-y-3" disabled={proxyDisabled}>
         <div className="space-y-2">
@@ -266,7 +270,7 @@ function ExitPolicyForm({ data, name, onRemoved }: { data: ServerExit; name: str
           {operation.pending ? t.common.saving : t.common.save}
         </Button>
         {data.link && <Confirm open={confirm} onOpenChange={setConfirm}
-          title={ex.disable} description={ex.disableHint} pending={removal.pending} error={removal.error}
+          title={ex.disable} description={shared ? ex.sharedDelete : ex.disableHint} pending={removal.pending} error={removal.error}
           trigger={<Button type="button" variant="outline" disabled={operation.pending || probe.pending}>{ex.disable}</Button>}
           onConfirm={() => {
             operation.reset()
