@@ -70,3 +70,29 @@ func TestPanelFirewallEnrollmentReplayAndFailure(t *testing.T) {
 		t.Fatal("invalid data reached firewall")
 	}
 }
+
+func (o *testPortOpener) Close(ctx context.Context, n int, p string) error { return o.Open(ctx, n, p) }
+func TestHandoffPortRetirement(t *testing.T) {
+	ctx := t.Context()
+	conn, err := db.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fake := new(testPortOpener)
+	if err := db.SetSetting(ctx, conn, db.PanelFirewallPorts, []int{2053, 2054}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec("INSERT INTO panel_retired_ports VALUES(2053);INSERT INTO panel_handoffs VALUES(2053,'old',1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RetirePanelPorts(ctx, conn, 2054, fake); err != nil || len(fake.ports) != 0 {
+		t.Fatal(err, fake.ports)
+	}
+	if _, err := conn.Exec("DELETE FROM panel_handoffs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RetirePanelPorts(ctx, conn, 2054, fake); err != nil || !reflect.DeepEqual(fake.ports, []int{2053}) {
+		t.Fatal(err, fake.ports)
+	}
+}

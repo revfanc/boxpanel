@@ -17,6 +17,24 @@ import (
 	"github.com/revfanc/boxpanel/internal/db"
 )
 
+// AgentHandoff serves only the authenticated heartbeat at an old mount.
+func AgentHandoff(opts Options) http.Handler {
+	base := ""
+	if opts.WebPath != "" {
+		base = "/" + opts.WebPath
+	}
+	opts.handoff = true
+	a := &api{opts: opts, cookiePath: base + "/"}
+	endpoint := http.StripPrefix(base, a.agentEndpoints())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != base+agent.Prefix+"/heartbeat" {
+			http.NotFound(w, r)
+			return
+		}
+		endpoint.ServeHTTP(w, r)
+	})
+}
+
 func (a *api) agentEndpoints() http.Handler {
 	routes := map[string]string{
 		agent.Prefix + "/join": http.MethodPost, agent.Prefix + "/heartbeat": http.MethodPost,
@@ -218,7 +236,7 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var reply agent.HeartbeatReply
-		if readOnly || r.Header.Get(agent.HeaderMasterProbe) == "1" {
+		if a.opts.handoff || readOnly || r.Header.Get(agent.HeaderMasterProbe) == "1" {
 			reply, err = a.opts.Agents.ReadHeartbeat(r.Context(), identity)
 		} else {
 			reply, err = a.opts.Agents.RecordHeartbeat(r.Context(), identity, in)
@@ -230,6 +248,42 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 		if in.AppliedGeneration == nil && in.Protocol == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		if a.opts.handoff && !readOnly {
+			// Use the enrolled identity and persisted host; an HTTP Host header must
+			// never select the destination of a signed address announcement.
+			var allowed bool
+			err = a.opts.ReadDB.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM panel_handoffs WHERE port=? AND path=? AND server_id=?)", a.opts.PanelPort, a.opts.WebPath, r.Header.Get(agent.HeaderServer)).Scan(&allowed)
+			if err != nil {
+				a.resourceError(w, err)
+				return
+			}
+			if !allowed {
+				notFound(w, r)
+				return
+			}
+			settings, e := readSettings(r.Context(), a.opts.ReadDB)
+			if e != nil {
+				a.resourceError(w, e)
+				return
+			}
+			if a.opts.AgentSigner == nil {
+				a.rejectAgent(w, false)
+				return
+			}
+			reply.ReadOnly = true
+			if err = agent.SignMasterURLs(&reply, []string{settings.URL()}, r.Header.Get(agent.HeaderNonce), a.opts.AgentSigner); err != nil {
+				a.migrationError(w, err)
+				return
+			}
+		} else if !readOnly && r.Header.Get(agent.HeaderMasterProbe) != "1" && a.opts.PanelPort != 0 {
+			_, err = a.opts.DB.ExecContext(r.Context(), `DELETE FROM panel_handoffs WHERE server_id=? AND
+ (SELECT json_extract(value,'$') FROM settings WHERE key='web_port')=? AND
+ (SELECT json_extract(value,'$') FROM settings WHERE key='web_path')=?`, r.Header.Get(agent.HeaderServer), a.opts.PanelPort, a.opts.WebPath)
+			if err != nil {
+				a.resourceError(w, err)
+				return
+			}
 		}
 		if readOnly {
 			reply.ReadOnly = true

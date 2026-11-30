@@ -206,3 +206,53 @@ func TestListenerReservationActivationAndCancel(t *testing.T) {
 		t.Fatal("shutdown left listener open")
 	}
 }
+
+func TestRestartRestoresOnlyOldHeartbeat(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	listen := func() net.Listener {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ln
+	}
+	current := listen()
+	reserved := listen()
+	old := reserved.Addr().(*net.TCPAddr).Port
+	reserved.Close()
+	p := livePanel{ctx: ctx, host: "127.0.0.1", dev: true, path: "new", logger: slog.Default(), aliases: func(context.Context) ([]panelAddress, error) { return []panelAddress{{old, "old"}}, nil },
+		handoff: func(panelAddress) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+		}}
+	done := make(chan error, 1)
+	go func() {
+		done <- p.run(current, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for _, v := range []struct {
+		path string
+		want int
+	}{{"/old/api/agent/v1/heartbeat", 204}, {"/old/api/v1/settings", 404}, {"/new/", 404}} {
+		for {
+			resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(old) + v.path)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode != v.want {
+					t.Fatal(v, resp.StatusCode)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}

@@ -232,6 +232,17 @@ func (a *api) settingsPut(w http.ResponseWriter, r *http.Request) {
 		if count > 0 || control == next.WebPort {
 			return conflict("port_in_use", "web_port", "请避开已有入站和 Clash 控制端口。")
 		}
+		if changeListener {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO panel_handoffs(port,path,server_id)
+ SELECT ?,?,id FROM servers WHERE is_local=0 AND status<>'removed' AND agent_public_key<>''`, old.WebPort, old.WebPath); err != nil {
+				return fmt.Errorf("retain agent heartbeat: %w", err)
+			}
+			if next.WebPort != old.WebPort {
+				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO panel_retired_ports VALUES(?)", old.WebPort); err != nil {
+					return err
+				}
+			}
+		}
 		return saveSettings(ctx, tx, next)
 	}
 	writer, err := a.writeDB()

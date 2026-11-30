@@ -316,3 +316,89 @@ func TestMasterMigrationLifecycleOverHTTPS(t *testing.T) {
 		t.Fatal("retired state and progress were not persisted", status)
 	}
 }
+
+func TestPanelHandoffOverHTTPS(t *testing.T) {
+	ctx := t.Context()
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	dir := t.TempDir()
+	paths := app.Paths{DataDir: dir, Database: filepath.Join(dir, "boxpanel.db"), CertFile: filepath.Join(dir, "certs/panel.crt"), KeyFile: filepath.Join(dir, "certs/panel.key")}
+	_, err := app.Initialize(ctx, app.InitOptions{Paths: paths, PublicIP: "127.0.0.1", Port: 2053})
+	must(err)
+	conn, err := app.OpenExisting(ctx, paths.Database)
+	must(err)
+	defer conn.Close()
+	reader, err := db.OpenReader(ctx, paths.Database)
+	must(err)
+	defer reader.Close()
+	cert, err := acme.New(ctx, conn, acme.Options{Dir: paths.CertificateDir(), CertFile: paths.CertFile, KeyFile: paths.KeyFile})
+	must(err)
+	pin, err := cert.FallbackPin()
+	must(err)
+	authSvc, err := auth.New(conn, nil)
+	must(err)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	master := agent.NewMaster(conn, reader, nil)
+	opts := Options{DB: conn, ReadDB: reader, Agents: master, AgentSigner: cert.FallbackSigner(), Logger: logger, WebPath: "old", PanelPort: 2053}
+	opts.AgentPin = cert.FallbackPin
+	var switched atomic.Bool
+	oldAPI := http.StripPrefix("/old", New(authSvc, opts))
+	handoff := AgentHandoff(opts)
+	old := migrationTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if switched.Load() {
+			handoff.ServeHTTP(w, r)
+		} else {
+			oldAPI.ServeHTTP(w, r)
+		}
+	}), dir)
+	oldURL := old.URL + "/old/"
+	oldClient, err := agent.NewClient(oldURL, pin)
+	must(err)
+	defer oldClient.Close()
+	// Register as if the node were offline during the switch.
+	edge, _ := joinTestNode(t, master, oldClient, oldURL, pin, "offline", "8.8.8.8")
+	defer edge.Close()
+	current := httptest.NewUnstartedServer(nil)
+	defer current.Close()
+	opts.PanelPort = current.Listener.Addr().(*net.TCPAddr).Port
+	opts.WebPath = "new"
+	current.Config.Handler = http.StripPrefix("/new", New(authSvc, opts))
+	pair, err := tls.LoadX509KeyPair(paths.CertFile, paths.KeyFile)
+	must(err)
+	current.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
+	current.StartTLS()
+	must(db.SetSetting(ctx, conn, db.WebPort, opts.PanelPort))
+	must(db.SetSetting(ctx, conn, db.WebPath, opts.WebPath))
+	_, err = conn.Exec("INSERT INTO panel_handoffs VALUES(2053,'old',?)", edge.Master.ServerID)
+	must(err)
+	switched.Store(true)
+	for _, path := range []string{"/old/api/v1/settings", "/old/api/agent/v1/join", "/new/"} {
+		resp, err := old.Client().Get(old.URL + path)
+		must(err)
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatal(path, resp.StatusCode)
+		}
+	}
+	beat := agent.Heartbeat{Version: "test", Protocol: agent.ProtocolVersion}
+	reply, err := oldClient.SyncHeartbeat(ctx, edge.Master.ServerID, edge.Key, beat)
+	must(err)
+	if !reply.ReadOnly || len(reply.MasterURLs) != 1 || reply.MasterURLs[0] != current.URL+"/new/" {
+		t.Fatal("handoff missing verified URL", reply.MasterURLs)
+	}
+	beat.SingboxActive = true
+	must(db.SetSetting(ctx, edge.Writer, db.AgentAppliedGeneration, reply.DesiredGeneration))
+	must(edge.Sync(ctx, beat, func() bool { return true }))
+	if edge.Master.MasterURL != current.URL+"/new/" {
+		t.Fatal("node did not reconnect", edge.Master.MasterURL)
+	}
+	var count int
+	must(conn.QueryRow("SELECT count(*) FROM panel_handoffs").Scan(&count))
+	if count != 0 {
+		t.Fatal("old address still assigned")
+	}
+}

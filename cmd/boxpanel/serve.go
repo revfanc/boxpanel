@@ -277,6 +277,36 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 			masterUpgrade = &panelUpgrader{worker: worker, latest: latestStableRelease}
 		}
 	}
+	panel.path = cfg.WebPath
+	if !opts.dev {
+		fw := firewall.New(firewall.Options{})
+		panel.allow = func(ctx context.Context, port int) error {
+			if _, err := conn.ExecContext(ctx, "INSERT OR IGNORE INTO panel_retired_ports VALUES(?)", port); err != nil {
+				return err
+			}
+			return app.OpenPanelFirewall(ctx, conn, port, false, fw)
+		}
+		panel.cleanup = func(ctx context.Context, port int) error { return app.RetirePanelPorts(ctx, conn, port, fw) }
+		panel.aliases = func(ctx context.Context) ([]panelAddress, error) {
+			rows, err := reader.QueryContext(ctx, "SELECT DISTINCT port,path FROM panel_handoffs")
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			var result []panelAddress
+			for rows.Next() {
+				var a panelAddress
+				if err := rows.Scan(&a.port, &a.path); err != nil {
+					return nil, err
+				}
+				result = append(result, a)
+			}
+			return result, rows.Err()
+		}
+		panel.handoff = func(a panelAddress) http.Handler {
+			return httpapi.AgentHandoff(httpapi.Options{AgentSigner: certificates.FallbackSigner(), DB: conn, ReadDB: reader, WebPath: a.path, PanelPort: a.port, Agents: nodes, Migration: migrations, Logger: logger})
+		}
+	}
 	panel.build = func(settings httpapi.PanelSettings) (http.Handler, error) {
 		api := httpapi.New(service, httpapi.Options{MasterUpgrade: masterUpgrade, WebPath: settings.WebPath, Dev: opts.dev, Logger: logger, System: system, Singbox: manager, DB: conn, ReadDB: reader, Applier: manager, PanelPort: settings.WebPort, Subscriptions: store, PreparePanel: panel.prepare, Certificates: certificates, Backups: backupAPI, Migration: migrations, Alerts: alertService, Agents: nodes, AgentPin: certificates.FallbackPin,
 			RealityLookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
