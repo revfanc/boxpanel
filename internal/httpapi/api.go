@@ -3,6 +3,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,8 @@ import (
 const CookieName = "boxpanel_session"
 
 type Options struct {
+	AgentSigner   crypto.Signer
+	handoff       bool
 	MasterUpgrade MasterUpgrade
 	Agents        *agent.Master
 	AgentPin      func() (string, error)

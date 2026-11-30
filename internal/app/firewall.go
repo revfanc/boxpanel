@@ -55,3 +55,57 @@ func OpenPanelFirewall(ctx context.Context, conn *sql.DB, port int, enroll bool,
 	}
 	return nil
 }
+
+// RetirePanelPorts removes only installer-owned TCP rules after the last enrolled
+// node has reached the current mount. Service ports and ACME remain protected.
+func RetirePanelPorts(ctx context.Context, conn *sql.DB, active int, fw interface {
+	Close(context.Context, int, string) error
+}) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT port FROM panel_retired_ports r WHERE port<>? AND NOT EXISTS(SELECT 1 FROM panel_handoffs WHERE port=r.port)`, active)
+	if err != nil {
+		return err
+	}
+	var ports []int
+	for rows.Next() {
+		var n int
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		ports = append(ports, n)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(ports) == 0 {
+		return err
+	}
+	recorded, err := db.GetSetting(ctx, tx, db.PanelFirewallPorts)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	for _, port := range ports {
+		var shared bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbounds WHERE server_id=(SELECT id FROM servers WHERE is_local=1) AND enabled=1 AND port=?)
+ OR EXISTS(SELECT 1 FROM exit_links WHERE exit_id=(SELECT id FROM servers WHERE is_local=1) AND port=?)`, port, port).Scan(&shared); err != nil {
+			return err
+		}
+		if index := slices.Index(recorded, port); index >= 0 && !shared && port != 80 {
+			if err := fw.Close(ctx, port, "tcp"); err != nil {
+				return fmt.Errorf("retire panel firewall: %w", err)
+			}
+			recorded = slices.Delete(recorded, index, index+1)
+			if err := db.SetSetting(ctx, tx, db.PanelFirewallPorts, recorded); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM panel_retired_ports WHERE port=?", port); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
