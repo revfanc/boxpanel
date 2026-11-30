@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/revfanc/boxpanel/internal/confgen"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/firewall"
 	"github.com/revfanc/boxpanel/internal/host"
 	"github.com/revfanc/boxpanel/internal/traffic"
@@ -54,8 +56,32 @@ func TestTrafficLoopback(t *testing.T) {
 	binary := singboxBinary(t)
 	f := newFixture(t, handshakeServer(t), counting)
 	if counting {
+		// This address exists only on loopback inside the private namespace.
+		// It passes the unmodified production private-destination guard.
+		if _, err := (host.Native{}).Run(t.Context(), "ip", "addr", "add", "93.184.216.34/32", "dev", "lo"); err != nil {
+			t.Fatal(err)
+		}
+		revision := exitlink.Revision{ID: 1, Version: 1}
+		down := false
+		f.snapshot.Exit.Named = []exitlink.Outbound{{Name: "media", Revision: revision, External: &exitlink.Proxy{Type: "http", Host: "127.0.0.1", Port: 1}, Policy: exitlink.Policy{Mode: exitlink.All, Failure: exitlink.Fallback}}}
+		f.snapshot.Exit.Routes = map[int64]exitlink.RoutePolicy{2: {Default: "media"}}
+		f.snapshot.NamedProbes = map[int64]exitlink.Probe{1: {Revision: revision, Available: &down, PolicyDown: true}}
+		f.options.RouteMeters = map[confgen.MeterKey]int64{}
+		plan := firewall.Plan{TrafficUsers: []int64{1}}
+		for _, k := range confgen.MeterKeys(f.snapshot, f.options.Now.Unix()) {
+			if (k.InboundID == 1 && k.Target != "direct") || (k.InboundID == 2 && k.Target != "fallback/media") {
+				t.Fatal("incorrect route outcome", k)
+			}
+			f.options.RouteMeters[k] = k.InboundID
+			plan.RouteMeters = append(plan.RouteMeters, firewall.RouteMeter{ID: k.InboundID, UserID: k.UserID})
+		}
+		raw, err := confgen.Build(f.snapshot, f.options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.server = bindLoopbackServer(t, raw)
 		m := firewall.New(firewall.Options{OS: "linux"})
-		if err := m.Sync(context.Background(), firewall.Plan{}, firewall.Plan{TrafficUsers: []int64{1}}); err != nil {
+		if err := m.Sync(context.Background(), firewall.Plan{}, plan); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +102,7 @@ func TestTrafficLoopback(t *testing.T) {
 		t.Run(node, func(t *testing.T) {
 			const upload = 32 << 10
 			const download = 64 << 10
-			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n, err := io.Copy(io.Discard, r.Body)
 				if err != nil || n != upload {
 					t.Error("target upload size", n, err)
@@ -86,6 +112,15 @@ func TestTrafficLoopback(t *testing.T) {
 				_, _ = w.Write(bytes.Repeat([]byte("x"), download))
 				w.(http.Flusher).Flush()
 			}))
+			if counting {
+				target.Listener.Close()
+				ln, err := net.Listen("tcp4", "93.184.216.34:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				target.Listener = ln
+			}
+			target.Start()
 			defer target.Close()
 			mixed := reserveTCP(t)
 			client := startCore(t, binary, "traffic-client", loopbackClient(t, f.client, node, mixed.port()), mixed.release, f.secrets)
@@ -134,6 +169,17 @@ func TestTrafficLoopback(t *testing.T) {
 				}
 				up -= beforeUp
 				down -= beforeDown
+				routes, err := firewall.ReadRouteCounters(ctx, nil)
+				if err != nil || len(routes) != 2 {
+					t.Fatal("read actual route counters", routes, err)
+				}
+				idx := 0
+				if node == "hysteria2" {
+					idx = 1
+				}
+				if routes[idx].Upload < upload/2 || routes[idx].Download < download/2 || (idx == 0 && (routes[1].Upload != 0 || routes[1].Download != 0)) {
+					t.Fatal("traffic attributed to wrong inbound/outbound", node, routes)
+				}
 				if up < upload/2 || up > upload*3 || down < download/2 || down > download*3 {
 					t.Fatalf("sampled usage out of range: upload=%d download=%d", up, down)
 				}
