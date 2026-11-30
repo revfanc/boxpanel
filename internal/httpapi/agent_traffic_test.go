@@ -62,6 +62,14 @@ func TestAgentTrafficReportValidationAndAccounting(t *testing.T) {
 		})
 		requireStatus(t, w, status)
 	}
+	report := fmt.Sprintf(`{"samples":[],"routes":[{"bucket":%d,"inbound_id":7,"tag":"eu","target":"fallback/media","up":18,"down":11}]}`, now.Load()/3600*3600)
+	for i := 0; i < 2; i++ {
+		send("/panel"+agent.InterfaceSamplesPath, report, edge, edgeKey, 204)
+	}
+	var routed int64
+	if err := conn.QueryRow("SELECT sum(up) FROM route_hours WHERE server_id=? AND inbound_id=7", edge).Scan(&routed); err != nil || routed != 18 {
+		t.Fatal("duplicate signed route report", routed, err)
+	}
 	const path = "/panel" + agent.TrafficPath
 	const first = `{"counters":[{"user_id":1,"epoch":12,"up":10,"down":20}]}`
 	const larger = `{"counters":[{"user_id":1,"epoch":12,"up":12,"down":25}]}`

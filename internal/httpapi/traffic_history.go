@@ -14,10 +14,11 @@ type trafficPoint struct {
 }
 
 type trafficSeries struct {
-	Metric string         `json:"metric"`
-	Step   int64          `json:"step"`
-	AsOf   int64          `json:"as_of"`
-	Points []trafficPoint `json:"points"`
+	Dimensions []string       `json:"dimensions,omitempty"`
+	Metric     string         `json:"metric"`
+	Step       int64          `json:"step"`
+	AsOf       int64          `json:"as_of"`
+	Points     []trafficPoint `json:"points"`
 }
 
 func (a *api) trafficHistory(personal bool) http.HandlerFunc {
@@ -31,8 +32,8 @@ func (a *api) trafficHistory(personal bool) http.HandlerFunc {
 		if metric == "" {
 			metric = "user"
 		}
-		if metric != "user" && (personal || metric != "interface" && metric != "forwarded") {
-			a.resourceError(w, invalid("metric", "请选择用户流量、网卡流量或出站转发流量；用户详情仅支持用户流量。"))
+		if metric != "user" && (personal || metric != "interface" && metric != "forwarded" && metric != "inbound" && metric != "outbound") {
+			a.resourceError(w, invalid("metric", "请选择用户、网卡、入站、实际出站或托管转发流量；用户详情仅支持用户流量。"))
 			return
 		}
 		step, count := int64(3600), 24
@@ -57,7 +58,7 @@ func (a *api) trafficHistory(personal bool) http.HandlerFunc {
 			return
 		}
 		defer tx.Rollback()
-		series, err := readTrafficHistory(r.Context(), tx, personal, id, metric, time.Now(), step, count)
+		series, err := readTrafficHistory(r.Context(), tx, personal, id, metric, time.Now(), step, count, r.URL.Query().Get("dimension"))
 		if err != nil {
 			a.resourceError(w, err)
 			return
@@ -66,7 +67,7 @@ func (a *api) trafficHistory(personal bool) http.HandlerFunc {
 	}
 }
 
-func readTrafficHistory(ctx context.Context, tx *sql.Tx, personal bool, id int64, metric string, now time.Time, step int64, count int) (trafficSeries, error) {
+func readTrafficHistory(ctx context.Context, tx *sql.Tx, personal bool, id int64, metric string, now time.Time, step int64, count int, dimension ...string) (trafficSeries, error) {
 	series := trafficSeries{Metric: metric, Step: step, AsOf: now.Unix(), Points: make([]trafficPoint, count)}
 	start := now.Unix()/step*step - int64(count-1)*step
 	for i := range series.Points {
@@ -86,6 +87,35 @@ func readTrafficHistory(ctx context.Context, tx *sql.Tx, personal bool, id int64
 	if personal {
 		query = "SELECT bucket,up,down FROM traffic_hours WHERE user_id=? AND identity=? AND kind='user' AND bucket>=? AND bucket<=?"
 		args = []any{id, scope, start, hour.Unix()}
+	} else if metric == "inbound" || metric == "outbound" {
+		column := "target"
+		if metric == "inbound" {
+			column = "inbound_tag || ' (#' || inbound_id || ')'"
+		}
+		clause := " FROM route_hours WHERE server_id=? AND bucket>=? AND bucket<=?"
+		args = []any{id, start, hour.Unix()}
+		labels, err := tx.QueryContext(ctx, "SELECT DISTINCT "+column+clause+" ORDER BY 1", args...)
+		if err != nil {
+			return series, err
+		}
+		for labels.Next() {
+			var label string
+			if err := labels.Scan(&label); err != nil {
+				labels.Close()
+				return series, err
+			}
+			series.Dimensions = append(series.Dimensions, label)
+		}
+		err = labels.Err()
+		labels.Close()
+		if err != nil {
+			return series, err
+		}
+		query = "SELECT bucket,up,down" + clause
+		if len(dimension) > 0 && dimension[0] != "" {
+			query += " AND " + column + "=?"
+			args = append(args, dimension[0])
+		}
 	} else if metric == "interface" {
 		// Clip the unfinished hour to this read, including only arrived samples.
 		query = `SELECT bucket,up,down FROM traffic_hours WHERE server_id=? AND kind='interface' AND bucket>=? AND bucket<?

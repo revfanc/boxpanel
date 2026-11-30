@@ -451,3 +451,24 @@ func TestRunAccountingKeepsSamplingWithoutEnforcingUserPolicy(t *testing.T) {
 		t.Fatal("accounting mode did not sample or attempted local enforcement")
 	}
 }
+
+func TestRouteHourCheckpointAndReset(t *testing.T) {
+	w, _ := fixture(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	exec(t, w, "INSERT INTO route_meters(inbound_id,inbound_tag,user_id,target) VALUES(2,'test',1,'fallback/media')")
+	for _, step := range []struct {
+		boot string
+		up   int64
+	}{{"a", 40}, {"a", 40}, {"a", 50}, {"b", 60}} {
+		tx, err := w.BeginTx(ctx, nil)
+		must(t, err)
+		must(t, recordRoutes(ctx, tx, step.boot, now, []firewall.Counter{counter(1, step.up, 0)}, true))
+		must(t, tx.Commit())
+	}
+	var up, pending int64
+	must(t, w.QueryRow("SELECT up,pending FROM route_hours WHERE inbound_id=2 AND target='fallback/media'").Scan(&up, &pending))
+	if up != 110 || pending != 1 {
+		t.Fatalf("hour up %d, pending %d", up, pending)
+	}
+}

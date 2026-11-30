@@ -105,6 +105,11 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		return interfaceErr
 	}
 	n.logUploadError(ctx, interfaceErr)
+	if reply.Protocol >= RouteUsageProtocol {
+		uploadCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		n.logUploadError(ctx, n.reportRoutes(uploadCtx))
+		cancel()
+	}
 
 	// Refresh the generation after a report that may have crossed a quota.
 	uploadCtx, cancel = context.WithTimeout(ctx, 10*time.Second)

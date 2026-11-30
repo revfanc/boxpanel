@@ -32,6 +32,9 @@ func (m *Master) RecordInterfaceSamples(ctx context.Context, identity authentica
 	if err := requireNodeProtocol(ctx, tx, identity); err != nil {
 		return err
 	}
+	if err := storeRouteReport(ctx, tx, identity.id, now, report.Routes); err != nil {
+		return err
+	}
 	cutoff := now.AddDate(0, 0, -62).UnixNano()
 	for _, sample := range report.Samples {
 		if sample.SampledAt < cutoff {

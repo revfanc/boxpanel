@@ -226,12 +226,14 @@ func (s *Scheduler) run(ctx context.Context, enforcePolicy bool) {
 			run(final, s.collector.Poll)
 			cancel()
 			final, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			run(final, s.collector.sampleRoutes)
 			run(final, s.collector.Flush)
 			cancel()
 			return
 		case <-poll.C:
 			run(ctx, s.collector.Poll)
 		case <-flush.C:
+			run(ctx, s.collector.sampleRoutes)
 			run(ctx, s.collector.Flush)
 		case <-checks:
 			run(ctx, s.Check)

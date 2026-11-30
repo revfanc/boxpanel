@@ -17,19 +17,26 @@ const hour = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit'
 export function TrafficHistoryPanel({ scope, id, forwarded = false }: { scope: 'users' | 'servers'; id: number; forwarded?: boolean }) {
   const [range, setRange] = useState<TrafficRange>('24h')
   const [metric, setMetric] = useState<TrafficMetric>('user')
+  const [dimension, setDimension] = useState('')
   const field = useId()
   const metrics: TrafficMetric[] = forwarded ? ['user', 'interface', 'forwarded'] : ['user', 'interface']
+  metrics.push('inbound','outbound')
   const query = useQuery({
-    queryKey: [scope, id, 'traffic-history', metric, range],
-    queryFn: ({ signal }) => api<TrafficHistory>(`/${scope}/${id}/traffic/history?metric=${metric}&range=${range}`, { signal }),
+    queryKey: [scope, id, 'traffic-history', metric, range, dimension],
+    queryFn: ({ signal }) => api<TrafficHistory>(`/${scope}/${id}/traffic/history?metric=${metric}&range=${range}${dimension ? '&dimension=' + encodeURIComponent(dimension) : ''}`, { signal }),
     refetchInterval: 60_000,
   })
-  return <Panel title={h.title} hint={metric === 'user' ? h.userHint : metric === 'interface' ? h.interfaceHint : h.forwardedHint}>
+  return <Panel title={h.title} hint={metric === 'user' ? h.userHint : metric === 'interface' ? h.interfaceHint : metric === "forwarded" ? h.forwardedHint : h.routeHint}>
     <div className="flex flex-wrap items-end gap-3">
       {scope === 'servers' && <div className="space-y-1">
         <Label htmlFor={field + '-metric'}>{h.metric}</Label>
-        <ChoiceSelect id={field + '-metric'} value={metric} onChange={value => setMetric(value as TrafficMetric)}
+        <ChoiceSelect id={field + '-metric'} value={metric} onChange={value => {setMetric(value as TrafficMetric);setDimension("")}}
           options={metrics.map(value => ({ value, label: h.metrics[value] }))} />
+      </div>}
+      {(metric === 'inbound' || metric === 'outbound') && <div className="space-y-1">
+        <Label htmlFor={field + '-dimension'}>{h.dimension}</Label>
+        <ChoiceSelect id={field + '-dimension'} value={dimension || '*'} onChange={v => setDimension(v === '*' ? '' : v)}
+          options={[{ value: '*', label: h.all }, ...(query.data?.dimensions ?? []).map(value => ({value, label: metric === 'outbound' ? outcomeLabel(value) : value}))]} />
       </div>}
       <div className="space-y-1">
         <Label htmlFor={field + '-range'}>{h.range}</Label>
@@ -40,6 +47,12 @@ export function TrafficHistoryPanel({ scope, id, forwarded = false }: { scope: '
     {query.isPending ? <Loading /> : query.isError ? <ErrorNotice error={query.error} retry={() => { void query.refetch() }} /> :
       <HistoryBars data={query.data} />}
   </Panel>
+}
+
+function outcomeLabel(value: string): string {
+  if (value.startsWith('fallback/')) return h.fallback + outcomeLabel(value.slice(9))
+  if (value === 'direct') return t.exitServers.directTarget
+  return value === 'default' ? t.exitServers.defaultResource : value
 }
 
 function HistoryBars({ data }: { data: TrafficHistory }) {

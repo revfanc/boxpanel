@@ -46,6 +46,7 @@ type User struct {
 // Options supplies stable runtime inputs. Build never invents paths, secrets,
 // ports or a clock, and never reads certificates. File checks belong to apply.
 type Options struct {
+	RouteMeters      map[MeterKey]int64
 	UserRoutingMarks bool // Linux production only; fixed per-user socket marks
 	Now              time.Time
 	Hysteria2TLS     map[int64]CertificateFiles // keyed by inbound ID
