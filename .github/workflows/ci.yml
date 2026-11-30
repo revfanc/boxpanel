@@ -54,6 +54,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: make tools lint test build
+      - name: Verify routed traffic against Linux kernel counters
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y nftables
+          fi
+          go test -c -o "$RUNNER_TEMP/firewall.test" ./internal/firewall
+          go test -c -o "$RUNNER_TEMP/e2e.test" ./internal/e2e
+          sudo unshare -n env BOXPANEL_COUNTER_NETNS=1 "$RUNNER_TEMP/firewall.test" -test.run '^TestKernelTrafficCounters$' -test.v
+          cd internal/e2e
+          sudo unshare -n env BOXPANEL_TRAFFIC_NETNS=1 "$RUNNER_TEMP/e2e.test" -test.run '^TestTrafficLoopback$' -test.v
       - name: Check version command
         run: bin/boxpanel version
       - name: Installer dry-run in Ubuntu container
