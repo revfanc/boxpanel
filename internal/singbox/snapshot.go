@@ -90,7 +90,7 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 		return s, secrets, err
 	}
 	for _, preset := range db.ExitPresets {
-		if !s.Exit.Outgoing.UsesPreset(preset.Name) {
+		if !s.Exit.UsesPreset(preset.Name) {
 			continue
 		}
 		rules, err := db.GetSetting(ctx, tx, preset.Rules)
@@ -105,6 +105,20 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 	}
 	for _, in := range s.Exit.Incoming {
 		secrets = append(secrets, in.Password)
+	}
+	for _, out := range s.Exit.Named {
+		secrets = append(secrets, out.Password)
+		if out.External != nil {
+			secrets = append(secrets, out.External.Password)
+		}
+		p, err := db.ReadNamedProbe(ctx, tx, out.ID)
+		if err != nil {
+			return s, secrets, err
+		}
+		if s.NamedProbes == nil {
+			s.NamedProbes = make(map[int64]exitlink.Probe)
+		}
+		s.NamedProbes[out.ID] = p
 	}
 	if s.Exit.Outgoing != nil {
 		secrets = append(secrets, s.Exit.Outgoing.Password)

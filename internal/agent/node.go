@@ -47,7 +47,7 @@ type Node struct {
 	interfacePreference    *string
 	logs                   nodeLogs
 	reportPublicIP         bool
-	exitCapable            bool
+	masterProtocol         int
 }
 
 // Sync is called serially by the heartbeat loop. An unreachable master leaves
@@ -58,7 +58,7 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		return err
 	}
 	beat.Protocol, beat.AppliedGeneration, beat.SyncError = ProtocolVersion, &applied, n.syncError
-	if n.exitCapable {
+	if n.masterProtocol >= ExitProtocol {
 		beat.Exit = n.exitReport(ctx)
 	}
 	if n.reportPublicIP {
@@ -77,7 +77,7 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		return err
 	}
 	n.reportPublicIP = reply.ReportPublicIP
-	n.exitCapable = reply.Protocol >= ExitProtocol
+	n.masterProtocol = reply.Protocol
 	n.syncLogs(ctx, reply)
 	if reply.ReadOnly {
 		return nil

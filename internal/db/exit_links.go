@@ -65,7 +65,7 @@ func LocalExitConfig(ctx context.Context, q *sql.Tx, local int64) (exitlink.Conf
 func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Configuration, error) {
 	var config exitlink.Configuration
 	rows, err := q.QueryContext(ctx, `SELECT l.id,l.revision,l.entry_id,l.port,l.password,l.mode,l.failure,l.rules,
-		entry.exit_address,coalesce(target.exit_address,''),l.external_proxy FROM exit_links l
+		entry.exit_address,coalesce(target.exit_address,''),l.external_proxy,l.name FROM exit_links l
 		JOIN servers entry ON entry.id=l.entry_id LEFT JOIN servers target ON target.id=l.exit_id
 		WHERE l.entry_id=? OR l.exit_id=? ORDER BY l.id`, id, id)
 	if err != nil {
@@ -77,7 +77,7 @@ func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Config
 		var entryID int64
 		var source, rules string
 		var external sql.NullString
-		if err := rows.Scan(&out.ID, &out.Version, &entryID, &out.Port, &out.Password, &out.Mode, &out.Failure, &rules, &source, &out.Address, &external); err != nil {
+		if err := rows.Scan(&out.ID, &out.Version, &entryID, &out.Port, &out.Password, &out.Mode, &out.Failure, &rules, &source, &out.Address, &external, &out.Name); err != nil {
 			return config, fmt.Errorf("scan server exit link: %w", err)
 		}
 		if entryID == id {
@@ -90,12 +90,40 @@ func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Config
 			if err := json.Unmarshal([]byte(rules), &out.Rules); err != nil {
 				return config, fmt.Errorf("decode exit rules; repair server exit settings")
 			}
-			config.Outgoing = &out
+			if out.Name == "" {
+				config.Outgoing = &out
+			} else {
+				config.Named = append(config.Named, out)
+			}
 		} else {
 			config.Incoming = append(config.Incoming, exitlink.Inbound{ID: out.ID, Source: source, Port: out.Port, Password: out.Password})
 		}
 	}
-	return config, rows.Err()
+	if err := rows.Err(); err != nil {
+		return config, err
+	}
+	rows.Close()
+	routes, err := q.QueryContext(ctx, "SELECT id,route_policy FROM inbounds WHERE server_id=? AND route_policy IS NOT NULL ORDER BY id", id)
+	if err != nil {
+		return config, fmt.Errorf("read inbound routing: %w", err)
+	}
+	defer routes.Close()
+	for routes.Next() {
+		var inbound int64
+		var raw string
+		var policy exitlink.RoutePolicy
+		if err := routes.Scan(&inbound, &raw); err != nil {
+			return config, err
+		}
+		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+			return config, fmt.Errorf("read inbound route policy: %w", err)
+		}
+		if config.Routes == nil {
+			config.Routes = make(map[int64]exitlink.RoutePolicy)
+		}
+		config.Routes[inbound] = policy
+	}
+	return config, routes.Err()
 }
 
 func ReadLocalExit(ctx context.Context, q *sql.DB) (exitlink.Configuration, error) {
@@ -150,4 +178,27 @@ func RecordExitProbe(ctx context.Context, tx *sql.Tx, entryID int64, probe exitl
 		return fmt.Errorf("record exit link probe: %w", err)
 	}
 	return nil
+}
+
+func ReadNamedProbe(ctx context.Context, q SettingsDB, id int64) (exitlink.Probe, error) {
+	var raw string
+	var p exitlink.Probe
+	err := q.QueryRowContext(ctx, "SELECT sample FROM outbound_probes WHERE link_id=?", id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, nil
+	}
+	if err != nil {
+		return p, fmt.Errorf("read outbound health: %w", err)
+	}
+	err = json.Unmarshal([]byte(raw), &p)
+	return p, err
+}
+
+func SaveNamedProbe(ctx context.Context, tx *sql.Tx, p exitlink.Probe) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO outbound_probes(link_id,sample) VALUES(?,?) ON CONFLICT(link_id) DO UPDATE SET sample=excluded.sample", p.ID, string(raw))
+	return err
 }

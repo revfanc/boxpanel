@@ -151,7 +151,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 			}
 			return success, nil
 		},
-		OnTransition: func(_ context.Context, _ *sql.Tx, entry int64, address string, incident, _ time.Time, recovered bool) error {
+		OnTransition: func(_ context.Context, _ *sql.Tx, entry, _ int64, address string, incident, _ time.Time, recovered bool) error {
 			if entry != 1 || address != "8.8.8.8" || incident.Unix() != 1030 {
 				t.Fatal("wrong exit incident")
 			}
@@ -237,5 +237,37 @@ func TestExitProbeUsesThePrivateControllerAndAnAlternateTarget(t *testing.T) {
 	port := controller.Listener.Addr().(*net.TCPAddr).Port
 	if up, err := probeExit(t.Context(), port, "test-secret", revision); err != nil || !up || requests.Load() != 2 {
 		t.Fatalf("probe failed after trying alternate target: up=%v err=%v attempts=%d", up, err, requests.Load())
+	}
+}
+
+func TestNamedOutboundProbesAreIndependent(t *testing.T) {
+	ctx := t.Context()
+	conn := monitorDB(t)
+	_, err := conn.Exec(`INSERT INTO exit_links(id,entry_id,name,external_proxy,port,password,mode,failure,rules)
+        VALUES(41,1,'office','{"type":"http","host":"office.example.org","port":443}',443,'','all','block','{}'),
+              (42,1,'media','{"type":"http","host":"media.example.org","port":443}',443,'','all','direct','{}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, conn, db.ClashAPIPort, 2053); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, conn, db.ClashAPISecret, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	monitor := ExitMonitor{Writer: conn, Reader: conn, Manager: &exitMonitorApplier{writer: conn}, now: func() time.Time { return now },
+		probe: func(_ context.Context, _ int, _ string, r exitlink.Revision) (bool, error) { return r.ID == 41, nil }}
+	for range 2 {
+		if err := monitor.checkLink(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(exitlink.ProbeEvery)
+	}
+	for _, id := range []int64{41, 42} {
+		p, err := db.ReadNamedProbe(ctx, conn, id)
+		if err != nil || p.Available == nil || *p.Available != (id == 41) || p.PolicyDown != (id == 42) {
+			t.Fatal(id, p, err)
+		}
 	}
 }

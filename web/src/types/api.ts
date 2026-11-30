@@ -166,7 +166,14 @@ export interface ExternalProxy {
   username: string
   has_password: boolean
 }
+export interface InboundRoutePolicy {
+  default: string
+  rules: { match: ExitSettings['rules']; outbound: string }[]
+}
 export interface ServerExit {
+  routing_supported?: boolean
+  outbounds?: string[]
+  has_default?: boolean
   external_supported: boolean
   server_id: number
   address: string
@@ -203,6 +210,7 @@ export interface IssuedJoinToken extends JoinToken {
 }
 
 interface InboundBase {
+  route_policy?: InboundRoutePolicy | null
   server_id: number
   key_status?: 'pending' | 'ready'
   warning?: string
@@ -225,7 +233,7 @@ export type Hysteria2Input = Partial<Omit<Hysteria2Options, 'port_hopping'>> & {
   obfs_password?: string
   port_hopping?: Partial<PortHopping>
 }
-export type InboundInput = Partial<Pick<InboundBase, 'tag' | 'port' | 'enabled' | 'remark' | 'server_id'>> & (
+export type InboundInput = { route_policy?: InboundRoutePolicy | 'inherit' } & Partial<Pick<InboundBase, 'tag' | 'port' | 'enabled' | 'remark' | 'server_id'>> & (
   | { protocol: 'vless_reality'; options?: RealityInput }
   | { protocol: 'hysteria2'; options?: Hysteria2Input }
 )

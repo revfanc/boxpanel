@@ -44,7 +44,7 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 	inbounds := slices.Clone(snapshot.Inbounds)
 	slices.SortFunc(inbounds, func(a, b Inbound) int { return compareID(a.ID, b.ID) })
 	ids, tags, ports := map[int64]bool{}, map[string]bool{}, map[int]bool{}
-	var userTags []string
+	var userTags, inheritTags []string
 	for _, in := range inbounds {
 		if !in.Enabled || in.ServerID != snapshot.ServerID {
 			continue
@@ -62,6 +62,9 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 		}
 		cfg.Inbounds = append(cfg.Inbounds, out)
 		userTags = append(userTags, out.Tag)
+		if _, explicit := snapshot.Exit.Routes[in.ID]; !explicit {
+			inheritTags = append(inheritTags, out.Tag)
+		}
 	}
 	forwardTags, err := addExitInbounds(&cfg, snapshot.Exit.Incoming, opts, tags, ports)
 	if err != nil {
@@ -71,11 +74,15 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build config: %w", err)
 	}
+	routes, err := compileInboundRoutes(&cfg, snapshot, inbounds)
+	if err != nil {
+		return nil, fmt.Errorf("build inbound routing: %w", err)
+	}
 	cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Action: "sniff"})
 	if snapshot.BlockBittorrent {
 		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Protocol: "bittorrent", Action: "reject"})
 	}
-	if exit != nil && len(userTags) > 0 {
+	if (exit != nil || len(routes) > 0) && len(userTags) > 0 {
 		// Reject literal private destinations even when all user traffic uses the exit.
 		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Inbound: userTags, IPIsPrivate: true, Action: "reject"})
 	}
@@ -90,7 +97,8 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 			outbound.RoutingMark = mark
 		}
 		cfg.Outbounds = append(cfg.Outbounds, outbound)
-		addUserExitRoute(&cfg, exit, split, snapshot.ExitProbe, outbound.RoutingMark, user, userTags)
+		addUserExitRoute(&cfg, exit, split, snapshot.ExitProbe, outbound.RoutingMark, user, inheritTags)
+		addInboundUserRoutes(&cfg, routes, user, outbound.RoutingMark)
 	}
 	// Only locally dialed traffic reaches DNS, including incoming exit links
 	// and direct fallback. Check the resolved addresses before any direct route.

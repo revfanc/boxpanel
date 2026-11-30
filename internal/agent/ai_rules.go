@@ -28,7 +28,7 @@ func (m *ExitMonitor) refreshExitRules(ctx context.Context) error {
 	}
 	var due []db.ExitPresetSettings
 	for _, preset := range db.ExitPresets {
-		if config.Outgoing.UsesPreset(preset.Name) && !now.Before(m.nextRuleRefresh[preset.Name]) {
+		if config.UsesPreset(preset.Name) && !now.Before(m.nextRuleRefresh[preset.Name]) {
 			due = append(due, preset)
 		}
 	}

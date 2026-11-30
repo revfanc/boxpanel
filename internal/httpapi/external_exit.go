@@ -32,15 +32,15 @@ type proxyReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func resolveExternal(ctx context.Context, q proxyReader, id int64, input proxyInput) (exitlink.Proxy, bool, error) {
+func resolveExternal(ctx context.Context, q proxyReader, id int64, name string, input proxyInput) (exitlink.Proxy, bool, error) {
 	var local bool
 	var protocol int
 	var saved sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT s.is_local,s.protocol,l.external_proxy FROM servers s LEFT JOIN exit_links l ON l.entry_id=s.id WHERE s.id=? AND s.status<>'removed'`, id).Scan(&local, &protocol, &saved)
+	err := q.QueryRowContext(ctx, `SELECT s.is_local,s.protocol,l.external_proxy FROM servers s LEFT JOIN exit_links l ON l.entry_id=s.id AND l.name=? WHERE s.id=? AND s.status<>'removed'`, name, id).Scan(&local, &protocol, &saved)
 	if err != nil {
 		return exitlink.Proxy{}, false, fmt.Errorf("read external exit entry: %w", err)
 	}
-	if !local && protocol < agent.ExternalProxyProtocol {
+	if !local && (protocol < agent.ExternalProxyProtocol || name != "" && protocol < agent.InboundRoutingProtocol) {
 		return exitlink.Proxy{}, false, exitUnavailable("exit_upgrade_required", "请升级入口节点后等待下一次心跳，再使用外部代理。")
 	}
 	p := input.Proxy
@@ -59,8 +59,8 @@ func resolveExternal(ctx context.Context, q proxyReader, id int64, input proxyIn
 	return p, local, nil
 }
 
-func saveExternalExit(ctx context.Context, tx *sql.Tx, id int64, input proxyInput, policy exitlink.Policy, rules string) error {
-	p, _, err := resolveExternal(ctx, tx, id, input)
+func saveExternalExit(ctx context.Context, tx *sql.Tx, id int64, name string, input proxyInput, policy exitlink.Policy, rules string) error {
+	p, _, err := resolveExternal(ctx, tx, id, name, input)
 	if err != nil {
 		return err
 	}
@@ -69,15 +69,15 @@ func saveExternalExit(ctx context.Context, tx *sql.Tx, id int64, input proxyInpu
 		return fmt.Errorf("encode external exit: %w", err)
 	}
 	// Removing the managed link also queues cleanup on its former exit server.
-	if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=? AND exit_id IS NOT NULL", id); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=? AND name=? AND exit_id IS NOT NULL", id, name); err != nil {
 		return fmt.Errorf("detach previous exit: %w", err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO exit_links(entry_id,external_proxy,port,password,mode,failure,rules) VALUES(?,?,?,'',?,?,?)
-		ON CONFLICT(entry_id) DO UPDATE SET external_proxy=excluded.external_proxy,port=excluded.port,mode=excluded.mode,failure=excluded.failure,rules=excluded.rules,
+	_, err = tx.ExecContext(ctx, `INSERT INTO exit_links(entry_id,name,external_proxy,port,password,mode,failure,rules) VALUES(?,?,?,?,'',?,?,?)
+		ON CONFLICT(entry_id,name) DO UPDATE SET external_proxy=excluded.external_proxy,port=excluded.port,mode=excluded.mode,failure=excluded.failure,rules=excluded.rules,
 		revision=revision+(external_proxy<>excluded.external_proxy),checked_at=CASE WHEN external_proxy=excluded.external_proxy THEN checked_at ELSE 0 END,
 		available=CASE WHEN external_proxy=excluded.external_proxy THEN available END,
 		policy_down=CASE WHEN external_proxy=excluded.external_proxy THEN policy_down ELSE 0 END,
-		incident_at=CASE WHEN external_proxy=excluded.external_proxy THEN incident_at ELSE 0 END`, id, string(encoded), p.Port, policy.Mode, policy.Failure, rules)
+		incident_at=CASE WHEN external_proxy=excluded.external_proxy THEN incident_at ELSE 0 END`, id, name, string(encoded), p.Port, policy.Mode, policy.Failure, rules)
 	if err != nil {
 		return fmt.Errorf("save external exit: %w", err)
 	}
@@ -86,6 +86,11 @@ func saveExternalExit(ctx context.Context, tx *sql.Tx, id int64, input proxyInpu
 
 func (a *api) testExternalExit(w http.ResponseWriter, r *http.Request) {
 	id, err := resourceID(r)
+	if err != nil {
+		a.resourceError(w, err)
+		return
+	}
+	name, err := requestedOutbound(r)
 	if err != nil {
 		a.resourceError(w, err)
 		return
@@ -99,7 +104,7 @@ func (a *api) testExternalExit(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
-	p, local, err := resolveExternal(r.Context(), q, id, input)
+	p, local, err := resolveExternal(r.Context(), q, id, name, input)
 	if err != nil {
 		a.resourceError(w, err)
 		return

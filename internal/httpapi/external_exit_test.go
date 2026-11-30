@@ -88,6 +88,41 @@ func TestLocalExternalExitLifecycle(t *testing.T) {
 	}
 }
 
+func TestNamedOutboundsAndInboundRoutes(t *testing.T) {
+	f := newResources(t, false)
+	const path = "servers/1/exit"
+	f.call(t, "PUT", path, withProxy(draftProxy), 204)
+	f.call(t, "PUT", path+"?name=media", withProxy(strings.Replace(draftProxy, "8443", "3128", 1)), 204)
+	view := decodeResult[exitServerView](t, f.call(t, "GET", path+"?name=media", "", 200))
+	if !view.RoutingSupported || !view.HasDefault || len(view.Outbounds) != 1 || view.Outbounds[0] != "media" || view.Link.External.Port != 3128 {
+		t.Fatal(view)
+	}
+	if strings.Contains(f.call(t, "GET", "singbox/config", "", 200).Body.String(), "fixture-only-proxy-secret") {
+		t.Fatal("named proxy password in preview")
+	}
+	f.call(t, "POST", "users", `{"name":"alice"}`, 201)
+	f.call(t, "POST", "inbounds", `{"protocol":"vless_reality","route_policy":{"default":"direct","rules":[{"match":{"presets":["ai"]},"outbound":"media"}]}}`, 201)
+	f.call(t, "POST", "inbounds", `{"protocol":"vless_reality","route_policy":{"default":"media"}}`, 201)
+	f.call(t, "DELETE", path+"?name=media", "", 409)
+	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":"absent"}}`, 400)
+	f.call(t, "PUT", "inbounds/1", `{"remark":"keep"}`, 200)
+	f.runner.failCheck = true
+	f.call(t, "PUT", "inbounds/1", `{"route_policy":"inherit"}`, 422)
+	f.runner.failCheck = false
+	cfg, err := db.ReadLocalExit(t.Context(), f.conn)
+	if err != nil || cfg.Outgoing.External.Port != 8443 || cfg.Routes[1].Rules[0].Outbound != "media" || cfg.Routes[2].Default != "media" {
+		t.Fatal("independent policies or rollback", err)
+	}
+	f.call(t, "PUT", "inbounds/1", `{"route_policy":"inherit"}`, 200)
+	f.call(t, "DELETE", path+"?name=media", "", 409)
+	f.call(t, "PUT", "inbounds/2", `{"route_policy":{"default":"direct"}}`, 200)
+	f.call(t, "DELETE", path+"?name=media", "", 204)
+	f.call(t, "PUT", path+"?name=default", withProxy(draftProxy), 400)
+	if view := decodeResult[exitServerView](t, f.call(t, "GET", path, "", 200)); !view.HasDefault || len(view.Outbounds) != 0 || view.Link.External.Port != 8443 {
+		t.Fatal(view)
+	}
+}
+
 func TestRemoteExternalExitTestAndSwitch(t *testing.T) {
 	ctx := t.Context()
 	f, master, _ := newServerPanelTest(t)
@@ -101,6 +136,7 @@ func TestRemoteExternalExitTestAndSwitch(t *testing.T) {
 	if _, err := heartbeat(); err != nil {
 		t.Fatal(err)
 	}
+	f.call(t, "PUT", path+"?name=media", withProxy(draftProxy), 422)
 	f.call(t, "POST", path+"/test", draftProxy, 422)
 	f.call(t, "PUT", path, withProxy(draftProxy), 422)
 	beat.Protocol = agent.ProtocolVersion
@@ -156,6 +192,29 @@ func TestRemoteExternalExitTestAndSwitch(t *testing.T) {
 		t.Fatal("test saved the draft")
 	}
 
+	// The signed desired state and the node mirror retain the inbound ID.
+	f.call(t, "PUT", path+"?name=media", withProxy(draftProxy), 204)
+	in := decodeResult[inboundRecord](t, f.call(t, "POST", "inbounds", fmt.Sprintf(`{"server_id":%d,"protocol":"vless_reality","options":{"server_name":"example.org"},"route_policy":{"default":"media"}}`, id), 201))
+	if err := node.Sync(ctx, beat, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	mirror, err := db.ReadLocalExit(ctx, node.Reader)
+	if err != nil || len(mirror.Named) != 1 || mirror.Named[0].External == nil || mirror.Routes[in.ID].Default != "media" {
+		t.Fatal("named outbound missing from node mirror", err)
+	}
+	beat.Protocol = agent.ExternalProxyProtocol
+	if _, err := heartbeat(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Desired(ctx, id, node.Key); !errors.Is(err, agent.ErrAgentUpgradeRequired) {
+		t.Fatal("older node received advanced routing", err)
+	}
+	f.call(t, "PUT", fmt.Sprintf("inbounds/%d", in.ID), `{"route_policy":"inherit"}`, 200)
+	f.call(t, "DELETE", path+"?name=media", "", 204)
+	beat.Protocol = agent.ProtocolVersion
+	if _, err := heartbeat(); err != nil {
+		t.Fatal(err)
+	}
 	// Switch a managed entry to an ISP proxy and back. The former remote
 	// target must lose its internal listener when the entry switches.
 	target, _ := joinTestNode(t, master, client, url, pin, "exit", "8.8.4.4")

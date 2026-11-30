@@ -18,7 +18,7 @@ import { zhCN as t } from '@/i18n/zh-CN'
 import { api } from '@/lib/api'
 import { expiry } from '@/lib/format'
 import { queryKeys } from '@/lib/query'
-import { serverExitQuery } from '@/lib/resources'
+import { outboundPath, serverExitQuery } from '@/lib/resources'
 import { domainSchema } from '@/schemas/rules'
 import type { ExitFailure, ExitPreset, ExternalProxy, ProxyProtocol, ServerExit } from '@/types/api'
 
@@ -52,7 +52,10 @@ function policyValues(link: ServerExit['link']): PolicyValues {
 }
 
 export function ServerExitTab({ serverID }: { serverID: number }) {
-  const query = useQuery(serverExitQuery(serverID))
+  const [name, setName] = useState('')
+  const [draftName, setDraftName] = useState('')
+  const selector = useId()
+  const query = useQuery(serverExitQuery(serverID, name))
   if (query.isPending) return <Loading />
   if (!query.data) return <ErrorNotice error={query.error} retry={() => { void query.refetch() }} />
   const data = query.data
@@ -64,9 +67,20 @@ export function ServerExitTab({ serverID }: { serverID: number }) {
   return <>
     {query.error && <ErrorNotice error={query.error} retry={() => { void query.refetch() }} />}
     <Panel title={ex.title}>
+      {data.routing_supported && <div className="grid gap-3">
+        <Label htmlFor={selector}>{ex.selectResource}</Label>
+        <ChoiceSelect id={selector} value={name || 'default'} onChange={(value) => setName(value === 'default' ? '' : value)}
+          options={[{value:'default',label:ex.defaultResource}, ...Array.from(new Set([...(data.outbounds ?? []), ...(name ? [name] : [])])).map(value => ({value,label:value}))]} />
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label={ex.name} value={draftName} hint={ex.nameHint} onChange={e => setDraftName(e.target.value)} />
+          <Button type="button" variant="outline" disabled={!/^[\p{L}\p{N}_ -]+$/u.test(draftName.trim()) || new TextEncoder().encode(draftName.trim()).length > 64 ||
+            ['direct','default',...(data.outbounds ?? [])].includes(draftName.trim()) || (data.outbounds?.length ?? 0)>=16}
+            onClick={() => {setName(draftName.trim());setDraftName('')}}>{ex.add}</Button>
+        </div>
+      </div>}
       <div className="flex flex-wrap items-center gap-3">
         <Badge variant={state === 'unavailable' || state === 'fallback' ? 'destructive' : state === 'available' ? 'default' : 'secondary'}>
-          {state ? ex.states[state] : ex.direct}
+          {state ? ex.states[state] : name ? ex.unconfigured : ex.direct}
         </Badge>
         {data.link?.external_proxy && <span>{data.link.external_proxy.host} · {data.link.external_proxy.port}</span>}
         {target && <Link to={`/servers/${target.id}?tab=exit`} className="text-sm font-medium underline underline-offset-4">{target.name}</Link>}
@@ -74,7 +88,7 @@ export function ServerExitTab({ serverID }: { serverID: number }) {
       </div>
       {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
       {!data.supported && <Notice>{ex.needsUpgrade}</Notice>}
-      {(data.supported || data.link) && <ExitPolicyForm key={serverID} data={data} />}
+      {(data.supported || data.link) && <ExitPolicyForm key={serverID + ":" + name} data={data} name={name} onRemoved={() => setName('')} />}
     </Panel>
     {data.link && !data.link.external_proxy && data.address && <details className="space-y-3 rounded-xl border px-5 py-4">
       <summary className="cursor-pointer font-medium">{ex.network}</summary>
@@ -89,7 +103,7 @@ function proxyDefaults(saved?: ExternalProxy): ProxyDraft {
   return { type: saved?.type ?? 'socks5', host: saved?.host ?? '', port: saved ? String(saved.port) : '', username: saved?.username ?? '', password: '' }
 }
 
-function ExitPolicyForm({ data }: { data: ServerExit }) {
+function ExitPolicyForm({ data, name, onRemoved }: { data: ServerExit; name: string; onRemoved: () => void }) {
   const form = useForm<PolicyValues>({
     resolver: zodResolver(policySchema), values: policyValues(data.link),
     resetOptions: { keepDirtyValues: true },
@@ -128,7 +142,7 @@ function ExitPolicyForm({ data }: { data: ServerExit }) {
   const proxyDisabled = operation.pending || removal.pending || probe.pending || !data.external_supported
   const [confirm, setConfirm] = useState(false)
   const client = useQueryClient()
-  const path = `/servers/${data.server_id}/exit` as const
+  const path = outboundPath(data.server_id, name)
   const refresh = () => client.invalidateQueries({ queryKey: queryKeys.servers })
   const save = form.handleSubmit((value) => {
     const candidate = data.candidates.find((item) => item.id === Number(value.target))
@@ -137,8 +151,8 @@ function ExitPolicyForm({ data }: { data: ServerExit }) {
       return
     }
     const body = {
-      ...(external ? { external_proxy: proxyBody } : { exit_server_id: Number(value.target) }), mode: value.mode, failure: value.failure,
-      rules: { presets: value.presets, domains: domains(value.domains), domain_suffixes: domains(value.suffixes) },
+      ...(external ? { external_proxy: proxyBody } : { exit_server_id: Number(value.target) }), mode: name ? 'all' : value.mode, failure: value.failure,
+      rules: name ? { presets: [], domains: [], domain_suffixes: [] } : { presets: value.presets, domains: domains(value.domains), domain_suffixes: domains(value.suffixes) },
     }
     removal.reset()
     void operation.run(() => api(path, { method: 'PUT', body }), async () => {
@@ -186,7 +200,7 @@ function ExitPolicyForm({ data }: { data: ServerExit }) {
         <p className="text-sm text-muted-foreground">{ex.proxyAuth} {proxy.type === 'socks5' ? ex.proxyUDP : ex.proxyTCP}</p>
         <Button type="button" variant="outline" disabled={!proxyReady || probe.pending} onClick={() => {
           setIP('')
-          void probe.run(() => api<{ ip: string }>(`${path}/test`, { method: 'POST', body: proxyBody }), (result) => setIP(result.ip))
+          void probe.run(() => api<{ ip: string }>(outboundPath(data.server_id, name, true), { method: 'POST', body: proxyBody }), (result) => setIP(result.ip))
         }}>{probe.pending ? ex.proxyTesting : ex.proxyTest}</Button>
         {ip && <p role="status">{ex.proxyIP(ip)}</p>}
         {probe.error != null && <ErrorNotice error={probe.error} />}
@@ -194,16 +208,16 @@ function ExitPolicyForm({ data }: { data: ServerExit }) {
       {(external || selected) && <details open={policyOpen} onToggle={(event) => setPolicyOpen(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm font-medium">{ex.policyOptions}</summary>
         <fieldset className="mt-3 min-w-0 space-y-4" disabled={operation.pending || removal.pending || !data.supported}>
-          <div className="space-y-2">
+          {!name && <div className="space-y-2">
             <Label id={modeID}>{ex.mode}</Label>
             <Controller name="mode" control={form.control} render={({ field }) => <RadioGroup aria-labelledby={modeID} value={field.value}
               onValueChange={field.onChange} disabled={operation.pending || removal.pending || !data.supported} className="sm:grid-cols-2">
               <RadioCard value="split" label={ex.split} hint={ex.splitHint} />
               <RadioCard value="all" label={ex.all} hint={ex.allHint} />
             </RadioGroup>} />
-          </div>
+          </div>}
 
-          {mode === 'split' && <fieldset className="space-y-3 rounded-md border p-4">
+          {!name && mode === 'split' && <fieldset className="space-y-3 rounded-md border p-4">
             <legend className="px-1 text-sm font-medium">{ex.rules}</legend>
             <Controller name="presets" control={form.control} render={({ field }) => <div className="flex flex-wrap gap-4">
               {presets.map((preset: ExitPreset) => <Label key={preset} className="cursor-pointer">
@@ -263,6 +277,7 @@ function ExitPolicyForm({ data }: { data: ServerExit }) {
               probe.reset()
               form.reset(policyValues(null))
               await refresh()
+              if (name) onRemoved()
             })
           }} />}
       </div>

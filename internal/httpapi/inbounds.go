@@ -12,37 +12,44 @@ import (
 	"sync"
 	"time"
 
+	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/confgen"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/reality"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
 
 type inboundRecord struct {
-	ID        int64           `json:"id"`
-	ServerID  int64           `json:"server_id"`
-	Tag       string          `json:"tag"`
-	Protocol  string          `json:"protocol"`
-	Port      int             `json:"port"`
-	Enabled   bool            `json:"enabled"`
-	Remark    string          `json:"remark"`
-	Options   json.RawMessage `json:"options"`
-	CreatedAt int64           `json:"created_at"`
-	UpdatedAt int64           `json:"updated_at"`
-	KeyStatus string          `json:"key_status,omitempty"`
-	Warning   string          `json:"warning,omitempty"`
-	keyID     string
-	keysReady bool
+	RoutePolicy json.RawMessage `json:"route_policy,omitempty"`
+	ID          int64           `json:"id"`
+	ServerID    int64           `json:"server_id"`
+	Tag         string          `json:"tag"`
+	Protocol    string          `json:"protocol"`
+	Port        int             `json:"port"`
+	Enabled     bool            `json:"enabled"`
+	Remark      string          `json:"remark"`
+	Options     json.RawMessage `json:"options"`
+	CreatedAt   int64           `json:"created_at"`
+	UpdatedAt   int64           `json:"updated_at"`
+	KeyStatus   string          `json:"key_status,omitempty"`
+	Warning     string          `json:"warning,omitempty"`
+	keyID       string
+	keysReady   bool
 }
 
-const inboundColumns = "id,tag,protocol,port,enabled,remark,options,created_at,updated_at,server_id,agent_key_id,agent_keys_ready"
+const inboundColumns = "id,tag,protocol,port,enabled,remark,options,created_at,updated_at,server_id,agent_key_id,agent_keys_ready,route_policy"
 
 func scanInbound(row rowScanner) (inboundRecord, error) {
 	var in inboundRecord
 	var raw string
-	if err := row.Scan(&in.ID, &in.Tag, &in.Protocol, &in.Port, &in.Enabled, &in.Remark, &raw, &in.CreatedAt, &in.UpdatedAt, &in.ServerID, &in.keyID, &in.keysReady); err != nil {
+	var route sql.NullString
+	if err := row.Scan(&in.ID, &in.Tag, &in.Protocol, &in.Port, &in.Enabled, &in.Remark, &raw, &in.CreatedAt, &in.UpdatedAt, &in.ServerID, &in.keyID, &in.keysReady, &route); err != nil {
 		return in, fmt.Errorf("read inbound: %w", err)
+	}
+	if route.Valid {
+		in.RoutePolicy = json.RawMessage(route.String)
 	}
 	in.Options = json.RawMessage(raw)
 	return in, nil
@@ -104,13 +111,66 @@ func (a *api) inboundGet(w http.ResponseWriter, r *http.Request) {
 }
 
 type inboundInput struct {
-	ServerID *int64          `json:"server_id"`
-	Protocol *string         `json:"protocol"`
-	Port     *int            `json:"port"`
-	Tag      *string         `json:"tag"`
-	Remark   *string         `json:"remark"`
-	Enabled  *bool           `json:"enabled"`
-	Options  json.RawMessage `json:"options"`
+	RoutePolicy json.RawMessage `json:"route_policy"`
+	ServerID    *int64          `json:"server_id"`
+	Protocol    *string         `json:"protocol"`
+	Port        *int            `json:"port"`
+	Tag         *string         `json:"tag"`
+	Remark      *string         `json:"remark"`
+	Enabled     *bool           `json:"enabled"`
+	Options     json.RawMessage `json:"options"`
+}
+
+// Omitted preserves the current policy. The string "inherit" explicitly restores inheritance.
+func (input inboundInput) setRoute(ctx context.Context, tx *sql.Tx, in *inboundRecord, moved bool) error {
+	if input.RoutePolicy == nil {
+		if moved && in.RoutePolicy != nil {
+			return invalid("route_policy", "迁移入站时请重新选择目标服务器的路由策略。")
+		}
+		return nil
+	}
+	if string(input.RoutePolicy) == `"inherit"` {
+		in.RoutePolicy = nil
+		return nil
+	}
+	var policy exitlink.RoutePolicy
+	decoder := json.NewDecoder(bytes.NewReader(input.RoutePolicy))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&policy) != nil || policy.Normalize() != nil {
+		return invalid("route_policy", "请选择默认出站。每条规则需指定出站，并填写域名或选择预设，最多支持 32 条规则。")
+	}
+	var supported bool
+	if err := tx.QueryRowContext(ctx, "SELECT is_local OR protocol>=? FROM servers WHERE id=?", agent.InboundRoutingProtocol, in.ServerID).Scan(&supported); err != nil {
+		return fmt.Errorf("check inbound routing capability: %w", err)
+	}
+	if !supported {
+		return invalid("route_policy", "请升级入站所在节点并等待下一次心跳，再设置路由策略。")
+	}
+	targets := map[string]bool{policy.Default: true}
+	for _, step := range policy.Rules {
+		targets[step.Outbound] = true
+	}
+	for name := range targets {
+		if name == exitlink.DirectTarget {
+			continue
+		}
+		if name == exitlink.DefaultTarget {
+			name = ""
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_links WHERE entry_id=? AND name=?)", in.ServerID, name).Scan(&exists); err != nil {
+			return fmt.Errorf("verify selected outbound: %w", err)
+		}
+		if !exists {
+			return invalid("route_policy", "所选出站不存在，请在此服务器的出站页添加，或重新选择已有出站。")
+		}
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return fmt.Errorf("encode inbound routing: %w", err)
+	}
+	in.RoutePolicy = raw
+	return nil
 }
 
 func (input inboundInput) patch(in *inboundRecord) error {
@@ -306,6 +366,9 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 		if err := patch.patch(&in); err != nil {
 			return err
 		}
+		if err := input.setRoute(ctx, tx, &in, false); err != nil {
+			return err
+		}
 		if err := validateInbound(in, server.local); err != nil {
 			return err
 		}
@@ -319,9 +382,9 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		in, err = scanInbound(tx.QueryRowContext(ctx, `INSERT INTO inbounds
-			(server_id,tag,protocol,port,enabled,remark,options,created_at,updated_at,agent_key_id)
-			VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING `+inboundColumns, in.ServerID, in.Tag, in.Protocol, in.Port,
-			in.Enabled, in.Remark, string(in.Options), in.CreatedAt, in.UpdatedAt, in.keyID))
+			(server_id,tag,protocol,port,enabled,remark,options,created_at,updated_at,agent_key_id,route_policy)
+			VALUES (?,?,?,?,?,?,?,?,?,?,nullif(?,'')) RETURNING `+inboundColumns, in.ServerID, in.Tag, in.Protocol, in.Port,
+			in.Enabled, in.Remark, string(in.Options), in.CreatedAt, in.UpdatedAt, in.keyID, string(in.RoutePolicy)))
 		if err != nil {
 			return fmt.Errorf("create inbound: %w", err)
 		}
@@ -419,6 +482,9 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 		if err := patchInbound(&in, input, target); err != nil {
 			return err
 		}
+		if err := input.setRoute(ctx, tx, &in, previous.ServerID != in.ServerID); err != nil {
+			return err
+		}
 		if err := validateInbound(in, target.local); err != nil {
 			return err
 		}
@@ -431,14 +497,14 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 		}
 		if (!source.local || !target.local) && (in.ServerID != previous.ServerID || in.Tag != previous.Tag ||
 			in.Port != previous.Port || in.Enabled != previous.Enabled || in.Remark != previous.Remark ||
-			in.keyID != previous.keyID || !bytes.Equal(in.Options, previous.Options)) {
+			!bytes.Equal(in.RoutePolicy, previous.RoutePolicy) || in.keyID != previous.keyID || !bytes.Equal(in.Options, previous.Options)) {
 			if err := bumpInboundGeneration(ctx, tx, source.id, target.id); err != nil {
 				return err
 			}
 		}
 		in, err = scanInbound(tx.QueryRowContext(ctx, `UPDATE inbounds SET server_id=?,tag=?,port=?,enabled=?,
-			remark=?,options=?,updated_at=?,agent_key_id=?,agent_keys_ready=? WHERE id=? RETURNING `+inboundColumns,
-			in.ServerID, in.Tag, in.Port, in.Enabled, in.Remark, string(in.Options), time.Now().Unix(), in.keyID, in.keysReady, id))
+			remark=?,options=?,updated_at=?,agent_key_id=?,agent_keys_ready=?,route_policy=nullif(?,'') WHERE id=? RETURNING `+inboundColumns,
+			in.ServerID, in.Tag, in.Port, in.Enabled, in.Remark, string(in.Options), time.Now().Unix(), in.keyID, in.keysReady, string(in.RoutePolicy), id))
 		if err != nil {
 			return fmt.Errorf("update inbound: %w", err)
 		}

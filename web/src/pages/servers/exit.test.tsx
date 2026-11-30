@@ -141,3 +141,22 @@ it('shows exit forwarding in the server traffic tab', async () => {
   expect(await screen.findByText(ex.forwarded)).toBeVisible()
   expect(screen.getByText('5 KiB')).toBeVisible()
 })
+
+it('creates a named outbound separately from the default server policy', async () => {
+  let saved: ExitSettings | undefined
+  const data = { ...blank, routing_supported:true, outbounds:[], has_default:false }
+  mockAPI({
+    '/servers/1/exit': () => Response.json(data),
+    '/servers/1/exit?name=media': () => Response.json(data),
+    'PUT /servers/1/exit?name=media': (init) => {saved = JSON.parse(String(init.body));return noContent()},
+  })
+  const {user} = mountPage(<ServerExitTab serverID={1} />)
+  await user.type(await screen.findByLabelText(ex.name),'media')
+  await user.click(screen.getByRole('button',{name:ex.add}))
+  await screen.findByText(ex.unconfigured)
+  await user.click(screen.getByRole('combobox',{name:ex.target}))
+  await user.click(await screen.findByRole('option',{name:destination.name}))
+  await user.click(screen.getByRole('button',{name:t.common.save}))
+  await screen.findByText(ex.saved)
+  expect(saved).toEqual({exit_server_id:2,mode:'all',failure:'block',rules:{presets:[],domains:[],domain_suffixes:[]}})
+})

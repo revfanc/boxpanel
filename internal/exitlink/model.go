@@ -127,6 +127,7 @@ type Inbound struct {
 }
 
 type Outbound struct {
+	Name string `json:"name,omitempty"`
 	Revision
 	External *Proxy `json:"external_proxy,omitempty"`
 	Address  string `json:"address"`
@@ -138,11 +139,15 @@ type Outbound struct {
 // Configuration contains secrets. Only a local apply or the authenticated
 // desired state for a participating server may receive it.
 type Configuration struct {
-	Outgoing *Outbound `json:"outgoing,omitempty"`
-	Incoming []Inbound `json:"incoming,omitempty"`
+	Outgoing *Outbound             `json:"outgoing,omitempty"`
+	Named    []Outbound            `json:"named,omitempty"`
+	Routes   map[int64]RoutePolicy `json:"routes,omitempty"`
+	Incoming []Inbound             `json:"incoming,omitempty"`
 }
 
-func (c Configuration) Empty() bool { return c.Outgoing == nil && len(c.Incoming) == 0 }
+func (c Configuration) Empty() bool {
+	return c.Outgoing == nil && len(c.Incoming) == 0 && !c.HasInboundRouting()
+}
 
 func (i Inbound) Validate() error {
 	if i.ID <= 0 {
