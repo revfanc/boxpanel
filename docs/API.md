@@ -833,3 +833,5 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
 命名出站 PUT 接受 `shared:true`。GET 的 `shared_outbounds` 为可选择的共享名称，未附加到本机的配置显示 `detached`。修改共享定义同步全部已附加实例，删除前检查全部入站引用。
 
 服务器流量历史新增 `metric=inbound|outbound` 和可选 `dimension`；响应列出选定时段内的 `dimensions`。节点协议 6 在签名采样通道发送按原 UTC 小时汇总的累计值，重复发送取最大值。
+
+订阅和用户链接会略过证书过期、指纹不符或缺少证书的 Hysteria2 入站，其余可用节点正常返回；全部失效时返回原有不可用错误。

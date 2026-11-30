@@ -17,7 +17,8 @@ type Applier interface {
 	Apply(context.Context, singbox.Mutation) error
 }
 type Scheduler struct {
-	Maintenance func(context.Context) (func(), bool)
+	RenewCertificates func(context.Context) error
+	Maintenance       func(context.Context) (func(), bool)
 	// OnStopped runs within Apply and must only write through its transaction.
 	OnStopped   func(context.Context, *sql.Tx, int64, string, time.Time) error
 	collector   *Collector
@@ -236,6 +237,9 @@ func (s *Scheduler) run(ctx context.Context, enforcePolicy bool) {
 			run(ctx, s.collector.sampleRoutes)
 			run(ctx, s.collector.Flush)
 		case <-checks:
+			if s.RenewCertificates != nil {
+				run(ctx, s.RenewCertificates)
+			}
 			run(ctx, s.Check)
 		}
 	}

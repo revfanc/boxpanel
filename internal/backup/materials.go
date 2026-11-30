@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -64,15 +65,15 @@ func validateMaterials(ctx context.Context, conn *sql.DB, files map[string][]byt
 	} else if err != nil {
 		return ErrInvalid
 	}
-	rows, err := conn.QueryContext(ctx, "SELECT id,options FROM inbounds WHERE protocol='hysteria2' AND enabled=1 AND server_id=(SELECT id FROM servers WHERE is_local=1)")
+	rows, err := conn.QueryContext(ctx, "SELECT id,options,agent_cert_id FROM inbounds WHERE protocol='hysteria2' AND enabled=1 AND server_id=(SELECT id FROM servers WHERE is_local=1)")
 	if err != nil {
 		return ErrInvalid
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var raw string
-		if rows.Scan(&id, &raw) != nil {
+		var raw, revision string
+		if rows.Scan(&id, &raw, &revision) != nil {
 			return ErrInvalid
 		}
 		expected := fingerprints[strconv.FormatInt(id, 10)]
@@ -87,6 +88,13 @@ func validateMaterials(ctx context.Context, conn *sql.DB, files map[string][]byt
 		}
 		hash := sha256.Sum256([]byte(opts.SNI))
 		base := fmt.Sprintf("certs/hy2-%d-%x", id, hash[:8])
+		if revision != "" {
+			bytes, e := base64.RawURLEncoding.Strict().DecodeString(revision)
+			if e != nil || len(bytes) != 32 {
+				return ErrInvalid
+			}
+			base += "-" + revision
+		}
 		pair, e := tls.X509KeyPair(files[base+".crt"], files[base+".key"])
 		if e != nil {
 			return ErrInvalid

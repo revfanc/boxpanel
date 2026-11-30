@@ -330,7 +330,10 @@ func TestSetupFreshDevLifecycle(t *testing.T) {
 	f.call(t, "PUT", "setup/status", `{"step":"firewall"}`, 200)
 	f.call(t, "POST", "system/port-probe", `{"port":443}`, 409)
 	f.call(t, "PUT", "setup/status", `{"step":"finish"}`, 200)
-	f.call(t, "GET", "users/1/links", "", 409)
+	partial := decodeResult[subscription.Links](t, f.call(t, "GET", "users/1/links", "", 200))
+	if len(partial.Nodes) != 1 {
+		t.Fatal("unavailable development certificate affected Reality")
+	}
 	f.call(t, "PUT", "setup/status", `{"completed":true}`, 200)
 	// Reconstructing the handler must not reset persisted progress/preferences.
 	f.h = New(service, opts)

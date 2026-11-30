@@ -1,6 +1,7 @@
 package singbox
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -737,4 +738,46 @@ func TestApplyCommitFailureDiscardsOpenSQLiteTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.bt(t, false)
+}
+
+func TestLocalHysteriaRenewalRollsBackAndRetries(t *testing.T) {
+	f, _ := runningApplyFixture(t)
+	ctx := t.Context()
+	due, err := db.GetSetting(ctx, f.conn, db.HysteriaRenewAt)
+	if err != nil || due <= 0 {
+		t.Fatal("missing renewal deadline", due, err)
+	}
+	f.m.now = func() time.Time { return time.Unix(due+8*86400, 0) }
+	current := readFile(t, f.path)
+	old, err := f.m.PublicCertificate(1, "www.bing.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.r.checkFail = true
+	if err := f.m.RenewHysteriaCertificates(ctx); err == nil {
+		t.Fatal("failed check accepted")
+	}
+	var revision string
+	if err := f.conn.QueryRow("SELECT agent_cert_id FROM inbounds WHERE id=1").Scan(&revision); err != nil || revision != "" || !bytes.Equal(current, readFile(t, f.path)) {
+		t.Fatal("failed renewal changed active revision", err)
+	}
+	f.r.checkFail = false
+	if err := f.m.RenewHysteriaCertificates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conn.QueryRow("SELECT agent_cert_id FROM inbounds WHERE id=1").Scan(&revision); err != nil || !validCertificateRevision(revision) {
+		t.Fatal(revision, err)
+	}
+	updated, err := f.m.PublicCertificate(1, "www.bing.com", revision)
+	if err != nil || bytes.Equal(updated, old) {
+		t.Fatal("certificate not renewed", err)
+	}
+	still, err := f.m.PublicCertificate(1, "www.bing.com", "")
+	if err != nil || !bytes.Equal(still, old) {
+		t.Fatal("rollback material lost", err)
+	}
+	checks := f.r.checks
+	if err := f.m.RenewHysteriaCertificates(ctx); err != nil || f.r.checks != checks {
+		t.Fatal("unnecessary second rotation", err)
+	}
 }

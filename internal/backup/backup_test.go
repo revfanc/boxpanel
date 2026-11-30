@@ -610,3 +610,25 @@ func TestSnapshotWaitsForWriterAndCapturesOneCommit(t *testing.T) {
 		t.Fatal("torn snapshot")
 	}
 }
+
+func TestRevisionedHysteriaMaterialRoundTrip(t *testing.T) {
+	dir, conn := fixture(t)
+	revision := strings.Repeat("A", 43)
+	pairs, err := filepath.Glob(filepath.Join(dir, "certs", "hy2-*"))
+	if err != nil || len(pairs) != 2 {
+		t.Fatal(len(pairs), err)
+	}
+	for _, f := range pairs {
+		ext := filepath.Ext(f)
+		if err := os.Rename(f, strings.TrimSuffix(f, ext)+"-"+revision+ext); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.Exec("UPDATE inbounds SET agent_cert_id=? WHERE protocol='hysteria2'", revision); err != nil {
+		t.Fatal(err)
+	}
+	a := decoded(t, archive(t, conn, dir, ""), "")
+	if _, err := Stage(t.Context(), a, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -25,9 +25,10 @@ import (
 var ErrUnavailable = errors.New("subscription certificate unavailable; apply the inbound first")
 
 type Store struct {
-	DB          *sql.DB
-	Certificate func(id int64, sni string) ([]byte, error)
-	Now         func() time.Time
+	DB                  *sql.DB
+	Certificate         func(id int64, sni string) ([]byte, error)
+	RevisionCertificate func(id int64, sni, revision string) ([]byte, error)
+	Now                 func() time.Time
 }
 type User struct {
 	confgen.User
@@ -163,7 +164,7 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 		return d, fmt.Errorf("count subscription servers: %w", err)
 	}
 	// Only servers the user may use; see db.UserServerAccess.
-	rows, err := tx.QueryContext(ctx, `SELECT i.id,i.remark,i.protocol,i.port,i.options,s.public_host,s.name,s.is_local,s.id
+	rows, err := tx.QueryContext(ctx, `SELECT i.id,i.remark,i.protocol,i.port,i.options,s.public_host,s.name,s.is_local,s.id,i.agent_cert_id
 		FROM inbounds i JOIN servers s ON s.id=i.server_id JOIN users u ON u.id=?
 		WHERE i.enabled=1 AND s.status<>'removed' AND (s.is_local=1 OR i.agent_keys_ready=1)
 		AND (u.all_servers=1 OR EXISTS (SELECT 1 FROM user_servers us WHERE us.user_id=u.id AND us.server_id=s.id))
@@ -172,14 +173,14 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 		return d, fmt.Errorf("read subscription inbounds: %w", err)
 	}
 	d.Nodes = []share.Node{}
-	localCertificates := map[int64]bool{}
+	localCertificates := map[int64]string{}
 	var previousServer int64
 	for rows.Next() {
 		var n share.Node
-		var protocol, raw, serverName string
+		var protocol, raw, serverName, revision string
 		var local bool
 		var serverID int64
-		if err := rows.Scan(&n.ID, &n.Name, &protocol, &n.Port, &raw, &n.Host, &serverName, &local, &serverID); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &protocol, &n.Port, &raw, &n.Host, &serverName, &local, &serverID, &revision); err != nil {
 			rows.Close()
 			return d, fmt.Errorf("read subscription inbound: %w", err)
 		}
@@ -210,7 +211,7 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 			n.Hysteria2 = &h.Hysteria2Options
 			if local {
 				n.Fingerprint = fingerprints[fmt.Sprint(n.ID)]
-				localCertificates[n.ID] = true
+				localCertificates[n.ID] = revision
 			} else {
 				n.Fingerprint, n.Certificate = h.Fingerprint, h.Certificate
 			}
@@ -234,35 +235,54 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 	}
 	// Read local public PEM after releasing the snapshot connection.
 	// Remote public PEM was loaded with its options in the snapshot.
-	for i := range d.Nodes {
-		n := &d.Nodes[i]
-		if n.Hysteria2 == nil {
-			continue
+	var groups []nodeGroup
+	kept := d.Nodes[:0]
+	group := -1
+	lastKept := -1
+	now := s.now()
+	for i, n := range d.Nodes {
+		if group+1 < len(d.nodeGroups) && d.nodeGroups[group+1].first == i {
+			group++
 		}
-		raw := []byte(n.Certificate)
-		if localCertificates[n.ID] {
-			if s.Certificate == nil {
-				return d, ErrUnavailable
+		if n.Hysteria2 != nil {
+			raw := []byte(n.Certificate)
+			if revision, local := localCertificates[n.ID]; local {
+				switch {
+				case s.RevisionCertificate != nil:
+					raw, err = s.RevisionCertificate(n.ID, n.Hysteria2.SNI, revision)
+				case s.Certificate != nil:
+					raw, err = s.Certificate(n.ID, n.Hysteria2.SNI)
+				default:
+					continue
+				}
+				if err != nil {
+					continue
+				}
 			}
-			raw, err = s.Certificate(n.ID, n.Hysteria2.SNI)
-			if err != nil {
-				return d, ErrUnavailable
+			block, _ := pem.Decode(raw)
+			if block == nil || block.Type != "CERTIFICATE" {
+				continue
 			}
+			leaf, err := x509.ParseCertificate(block.Bytes)
+			if err != nil || leaf.VerifyHostname(n.Hysteria2.SNI) != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+				continue
+			}
+			hash := sha256.Sum256(block.Bytes)
+			if hex.EncodeToString(hash[:]) != n.Fingerprint {
+				continue
+			}
+			n.Certificate = string(pem.EncodeToMemory(block))
 		}
-		block, _ := pem.Decode(raw)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return d, ErrUnavailable
+		if group != lastKept {
+			groups = append(groups, nodeGroup{name: d.nodeGroups[group].name, first: len(kept)})
+			lastKept = group
 		}
-		leaf, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || leaf.VerifyHostname(n.Hysteria2.SNI) != nil || s.now().Before(leaf.NotBefore) || !s.now().Before(leaf.NotAfter) {
-			return d, ErrUnavailable
-		}
-		hash := sha256.Sum256(block.Bytes)
-		if hex.EncodeToString(hash[:]) != n.Fingerprint {
-			return d, ErrUnavailable
-		}
-		n.Certificate = string(pem.EncodeToMemory(block))
+		kept = append(kept, n)
 	}
+	if len(kept) == 0 && len(d.Nodes) > 0 {
+		return d, ErrUnavailable
+	}
+	d.Nodes, d.nodeGroups = kept, groups
 	d.Nodes = uniqueNames(d.Nodes, d.nodeGroups)
 	return d, nil
 }

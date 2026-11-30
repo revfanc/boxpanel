@@ -243,6 +243,7 @@ func (m *Manager) runtimeOptions(ctx context.Context, tx *sql.Tx, s confgen.Snap
 	if _, err := confgen.Build(s, opts); err != nil {
 		return opts, err
 	}
+	var renewAt int64
 	fingerprints := map[string]string{}
 	for _, in := range s.Inbounds {
 		if in.Protocol != "hysteria2" {
@@ -259,14 +260,23 @@ func (m *Manager) runtimeOptions(ctx context.Context, tx *sql.Tx, s confgen.Snap
 		if json.Unmarshal(in.Options, &hy) != nil {
 			return opts, fmt.Errorf("decode Hysteria2 certificate options")
 		}
-		files, fingerprint, err := m.prepareHysteria2(ctx, tx, in.ID, hy.SNI, agentKeyID, certificateID, opts.Now)
+		files, material, err := m.prepareHysteria2(ctx, tx, in.ID, hy.SNI, agentKeyID, certificateID, opts.Now)
 		if err != nil {
 			return opts, err
 		}
+		if agentKeyID == "" {
+			next := material.expires.Add(-renewalLead).Unix()
+			if renewAt == 0 || next < renewAt {
+				renewAt = next
+			}
+		}
 		if in.Enabled {
-			fingerprints[strconv.FormatInt(in.ID, 10)] = fingerprint
+			fingerprints[strconv.FormatInt(in.ID, 10)] = material.fingerprint
 			opts.Hysteria2TLS[in.ID] = files
 		}
+	}
+	if err := db.SetSetting(ctx, tx, db.HysteriaRenewAt, renewAt); err != nil {
+		return opts, err
 	}
 	if err := db.SetSetting(ctx, tx, db.Hysteria2Fingerprints, fingerprints); err != nil {
 		return opts, err
@@ -283,46 +293,65 @@ func (m *Manager) hysteria2Files(id int64, sni, revision string) confgen.Certifi
 	return confgen.CertificateFiles{CertificatePath: stem + ".crt", KeyPath: stem + ".key"}
 }
 
-func (m *Manager) prepareHysteria2(ctx context.Context, tx *sql.Tx, id int64, sni, agentKeyID, revision string, now time.Time) (confgen.CertificateFiles, string, error) {
+const renewalLead = 7 * 24 * time.Hour
+
+type storedHysteriaCertificate struct {
+	public      []byte
+	fingerprint string
+	expires     time.Time
+}
+
+func (m *Manager) prepareHysteria2(ctx context.Context, tx *sql.Tx, id int64, sni, agentKeyID, revision string, now time.Time) (confgen.CertificateFiles, storedHysteriaCertificate, error) {
 	agent := agentKeyID != ""
 	files := m.hysteria2Files(id, sni, revision)
-	if !agent || validCertificateRevision(revision) {
-		_, fingerprint, err := m.readHysteria2(files, sni, now)
+	var empty storedHysteriaCertificate
+	if revision != "" && !validCertificateRevision(revision) {
+		return files, empty, fmt.Errorf("invalid Hysteria2 certificate revision; restore the inbound")
+	}
+	rotate := agent
+	if !agent || revision != "" {
+		current, err := m.readHysteria2(files, sni, now)
 		if err == nil {
-			return files, fingerprint, nil
-		}
-		if !agent && !errors.Is(err, fs.ErrNotExist) {
-			return files, "", err
+			deadline := now
+			if !agent {
+				deadline = now.Add(renewalLead)
+			}
+			if deadline.Before(current.expires) {
+				return files, current, nil
+			}
+			rotate = true
+		} else if !agent && !errors.Is(err, fs.ErrNotExist) {
+			return files, empty, err
 		}
 	}
-	if agent {
-		// Use a new immutable path to keep rollback references valid. A
-		// retry derives the same candidate and reuses a pair staged earlier.
+	if rotate {
+		// Derive a new immutable revision, reusing a candidate after a failed apply.
 		digest := sha256.Sum256([]byte(agentKeyID + "\n" + revision))
 		revision = base64.RawURLEncoding.EncodeToString(digest[:])
 		files = m.hysteria2Files(id, sni, revision)
-		if _, fingerprint, err := m.readHysteria2(files, sni, now); err == nil {
-			return files, fingerprint, recordAgentCertificate(ctx, tx, id, revision)
+		if candidate, err := m.readHysteria2(files, sni, now); err == nil && now.Add(renewalLead).Before(candidate.expires) {
+			return files, candidate, recordAgentCertificate(ctx, tx, id, revision)
 		}
 	}
 	pair, err := certs.Hysteria2(sni, now)
 	if err != nil {
-		return files, "", fmt.Errorf("prepare Hysteria2 certificate: %w", err)
+		return files, empty, fmt.Errorf("prepare Hysteria2 certificate: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(files.KeyPath), 0700); err != nil {
-		return files, "", fmt.Errorf("create certificate directory: %w", err)
+	if err = os.MkdirAll(filepath.Dir(files.KeyPath), 0700); err != nil {
+		return files, empty, fmt.Errorf("create certificate directory: %w", err)
 	}
-	if err := m.files.WriteFile(files.KeyPath, pair.PrivateKey, 0600); err != nil {
-		return files, "", fmt.Errorf("save Hysteria2 key: %w", err)
+	if err = m.files.WriteFile(files.KeyPath, pair.PrivateKey, 0600); err != nil {
+		return files, empty, fmt.Errorf("save Hysteria2 key: %w", err)
 	}
-	if err := m.files.WriteFile(files.CertificatePath, pair.Certificate, 0600); err != nil {
+	if err = m.files.WriteFile(files.CertificatePath, pair.Certificate, 0600); err != nil {
 		_ = m.files.Remove(files.KeyPath)
-		return files, "", fmt.Errorf("save Hysteria2 certificate: %w", err)
+		return files, empty, fmt.Errorf("save Hysteria2 certificate: %w", err)
 	}
-	if agent {
-		return files, pair.Fingerprint, recordAgentCertificate(ctx, tx, id, revision)
+	current, err := m.readHysteria2(files, sni, now)
+	if err == nil && rotate {
+		err = recordAgentCertificate(ctx, tx, id, revision)
 	}
-	return files, pair.Fingerprint, nil
+	return files, current, err
 }
 
 func recordAgentCertificate(ctx context.Context, tx *sql.Tx, id int64, revision string) error {
@@ -332,25 +361,25 @@ func recordAgentCertificate(ctx context.Context, tx *sql.Tx, id int64, revision 
 	return nil
 }
 
-func (m *Manager) readHysteria2(files confgen.CertificateFiles, sni string, now time.Time) ([]byte, string, error) {
+func (m *Manager) readHysteria2(files confgen.CertificateFiles, sni string, now time.Time) (storedHysteriaCertificate, error) {
 	certificate, ce := m.files.ReadFile(files.CertificatePath)
 	key, ke := m.files.ReadFile(files.KeyPath)
 	if errors.Is(ce, fs.ErrNotExist) && errors.Is(ke, fs.ErrNotExist) {
-		return nil, "", fs.ErrNotExist
+		return storedHysteriaCertificate{}, fs.ErrNotExist
 	}
 	if ce != nil || ke != nil {
-		return nil, "", fmt.Errorf("read Hysteria2 certificate pair; restore both certificate and key files")
+		return storedHysteriaCertificate{}, fmt.Errorf("read Hysteria2 certificate pair; restore both certificate and key files")
 	}
 	pair, err := tls.X509KeyPair(certificate, key)
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid Hysteria2 certificate pair; restore certificate and key")
+		return storedHysteriaCertificate{}, fmt.Errorf("invalid Hysteria2 certificate pair; restore certificate and key")
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil || leaf.VerifyHostname(sni) != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-		return nil, "", fmt.Errorf("Hysteria2 certificate is invalid or expired; renew the certificate pair")
+	if err != nil || leaf.VerifyHostname(sni) != nil || now.Before(leaf.NotBefore) {
+		return storedHysteriaCertificate{}, fmt.Errorf("Hysteria2 certificate is invalid or expired; renew the certificate pair")
 	}
 	fingerprint := sha256.Sum256(pair.Certificate[0])
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}), hex.EncodeToString(fingerprint[:]), nil
+	return storedHysteriaCertificate{pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}), hex.EncodeToString(fingerprint[:]), leaf.NotAfter}, nil
 }
 
 func validCertificateRevision(revision string) bool {
@@ -364,5 +393,35 @@ func (m *Manager) AgentCertificate(id int64, sni, revision string) ([]byte, stri
 	if !validCertificateRevision(revision) {
 		return nil, "", fmt.Errorf("missing node certificate revision")
 	}
-	return m.readHysteria2(m.hysteria2Files(id, sni, revision), sni, m.now())
+	now := m.now()
+	c, err := m.readHysteria2(m.hysteria2Files(id, sni, revision), sni, now)
+	if err != nil {
+		return nil, "", err
+	}
+	if !now.Before(c.expires) {
+		return nil, "", fmt.Errorf("expired Hysteria2 certificate; renew the inbound")
+	}
+	return c.public, c.fingerprint, nil
+}
+
+// PublicCertificate reads the exact revision pinned by the subscription snapshot.
+func (m *Manager) PublicCertificate(id int64, sni, revision string) ([]byte, error) {
+	if revision != "" && !validCertificateRevision(revision) {
+		return nil, fmt.Errorf("invalid certificate revision")
+	}
+	return m.files.ReadFile(m.hysteria2Files(id, sni, revision).CertificatePath)
+}
+
+func (m *Manager) RenewHysteriaCertificates(ctx context.Context) error {
+	due, err := db.GetSetting(ctx, m.readDB, db.HysteriaRenewAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if due == 0 || m.now().Unix() < due || !m.CoreActive(ctx) {
+		return nil
+	}
+	return m.Apply(ctx, func(context.Context, *sql.Tx) error { return nil })
 }
