@@ -42,6 +42,7 @@ var (
 	AlertCore             = SettingKey[CoreAlertState]{"alert_core"}
 	PanelCertificate      = SettingKey[json.RawMessage]{"panel_certificate"}
 	PanelFallbackPin      = SettingKey[string]{"panel_fallback_pin"}
+	HysteriaRenewAt       = SettingKey[int64]{"hy2_renew_at"}
 	Hysteria2Fingerprints = SettingKey[map[string]string]{"hysteria2_fingerprints"}
 )
 

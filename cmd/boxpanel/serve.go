@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
 	"errors"
@@ -212,10 +211,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 	if opts.dev {
 		logger.Warn("仅开发用：入站和用户修改只写 DB，不生成、校验或生效 sing-box 配置。")
 	}
-	store := &subscription.Store{DB: reader, Certificate: func(id int64, sni string) ([]byte, error) {
-		hash := sha256.Sum256([]byte(sni))
-		return os.ReadFile(filepath.Join(filepath.Dir(opts.core.config), "certs", fmt.Sprintf("hy2-%d-%x.crt", id, hash[:8])))
-	}}
+	store := &subscription.Store{DB: reader, RevisionCertificate: manager.PublicCertificate}
 	limiter := &subscription.Limiter{}
 	panel := &livePanel{ctx: ctx, host: opts.listenHost, port: cfg.WebPort, dev: opts.dev, logger: logger, grace: 2 * time.Second}
 	certificates, err := acme.New(ctx, conn, acme.Options{ReadDB: reader, Dir: opts.paths.CertificateDir(), CertFile: opts.paths.CertFile, KeyFile: opts.paths.KeyFile, Directory: opts.acmeDirectory, Dev: opts.dev, Logger: logger, OpenPort: func(ctx context.Context) error {
@@ -373,6 +369,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 	exitDone := make(chan struct{})
 	if monitorHost {
 		scheduler := traffic.NewScheduler(traffic.NewCollector(conn, reader, nil), manager, nil, logger)
+		scheduler.RenewCertificates = manager.RenewHysteriaCertificates
 		scheduler.OnStopped = alertService.UserStopped
 		if migrations != nil {
 			scheduler.Maintenance = migrations.Maintenance

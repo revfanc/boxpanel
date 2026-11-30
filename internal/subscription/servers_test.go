@@ -88,8 +88,14 @@ func TestMultiServerSubscription(t *testing.T) {
 	if _, err := store.DB.Exec("UPDATE inbounds SET options=json_set(options,'$.fingerprint','incorrect') WHERE id=4"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Load(context.Background(), 1, nil); err != ErrUnavailable {
-		t.Fatalf("remote certificate pin mismatch: %v", err)
+	partial, err := store.Load(t.Context(), 1, nil)
+	if err != nil || len(partial.Nodes) != len(data.Nodes)-1 {
+		t.Fatal("invalid remote inbound disrupted other nodes", err)
+	}
+	for _, n := range partial.Nodes {
+		if n.ID == 4 {
+			t.Fatal("exported invalid certificate")
+		}
 	}
 	if _, err := store.DB.Exec("UPDATE servers SET status='removed' WHERE id=2"); err != nil {
 		t.Fatal(err)
@@ -217,4 +223,29 @@ func TestSubscriptionServerOrderAndStableNames(t *testing.T) {
 	run("UPDATE servers SET name='East' WHERE id=2")
 	names[3] = "East · Reality · 9443"
 	assertExistingNames()
+}
+
+func TestUnavailableLocalCertificateIsIsolated(t *testing.T) {
+	_, s := publicFixture(t)
+	_, err := s.DB.Exec(`INSERT INTO inbounds(id,server_id,tag,protocol,port,options,created_at,updated_at,agent_cert_id)
+ VALUES(10,1,'hy','hysteria2',8443,'{"sni":"test.example","cert_mode":"self_signed"}',0,0,'revision')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RevisionCertificate = func(id int64, sni, revision string) ([]byte, error) {
+		if revision != "revision" || id != 10 {
+			t.Fatal("wrong snapshot revision", id, revision)
+		}
+		return nil, nil
+	}
+	d, err := s.Load(t.Context(), 1, nil)
+	if err != nil || len(d.Nodes) != 1 || d.Nodes[0].Hysteria2 != nil {
+		t.Fatal("healthy inbound was lost", err)
+	}
+	if _, err := s.DB.Exec("UPDATE inbounds SET enabled=0 WHERE protocol!='hysteria2'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Load(t.Context(), 1, nil); err != ErrUnavailable {
+		t.Fatal("missing unavailable response", err)
+	}
 }
