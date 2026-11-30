@@ -33,6 +33,7 @@ type Collector struct {
 	batchID         string
 	staged          map[account]amount
 	bootID          string
+	node            bool
 	checkpointDirty bool
 }
 
@@ -47,6 +48,7 @@ func NewCollector(writer, reader *sql.DB, fetch FetchFunc) *Collector {
 func NewNodeCollector(writer, reader *sql.DB, fetch FetchFunc, bootID string) *Collector {
 	c := NewCollector(writer, reader, fetch)
 	c.bootID = bootID
+	c.node = true
 	return c
 }
 
@@ -213,13 +215,34 @@ func (c *Collector) writePending(ctx context.Context, tx *sql.Tx) error {
 	}
 	batchID := base64.RawURLEncoding.EncodeToString(random[:])
 	staged := make(map[account]amount, len(c.pending))
+	now := time.Now()
+	var local int64
+	if !c.node && len(c.pending) > 0 {
+		var err error
+		local, err = db.LocalServerID(ctx, tx)
+		if err != nil {
+			return err
+		}
+	}
 	for key, delta := range c.pending {
 		staged[key] = delta
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET
+		result, err := tx.ExecContext(ctx, `UPDATE users SET
    traffic_up=min(traffic_up,9223372036854775807-?)+?,
    traffic_down=min(traffic_down,9223372036854775807-?)+?
-   WHERE id=? AND traffic_epoch=?`, delta.up, delta.up, delta.down, delta.down, key.id, key.epoch); err != nil {
+   WHERE id=? AND traffic_epoch=?`, delta.up, delta.up, delta.down, delta.down, key.id, key.epoch)
+		if err != nil {
 			return fmt.Errorf("persist traffic increments: %w", err)
+		}
+		if !c.node {
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("read accepted traffic increments: %w", err)
+			}
+			if changed > 0 {
+				if err := db.RecordUserHour(ctx, tx, now, local, key.id, delta.up, delta.down); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := db.SetSetting(ctx, tx, db.TrafficBatch, batchID); err != nil {

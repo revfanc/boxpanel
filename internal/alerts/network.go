@@ -160,6 +160,9 @@ func (s *Service) persistSample(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM server_traffic_samples WHERE server_id=(SELECT id FROM servers WHERE is_local=1) AND sampled_at<?", sample.at.AddDate(0, 0, -62).UnixNano()); err != nil {
 		return fmt.Errorf("prune old interface samples: %w", err)
 	}
+	if err := db.PruneTrafficHours(ctx, tx, sample.at); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit interface sample: %w", err)
 	}
@@ -217,8 +220,11 @@ func billing(ctx context.Context, tx *sql.Tx, serverID int64, cfg db.AlertConfig
 		result.Stale = now.Sub(sampled) > 3*time.Minute || cfg.Interface != "" && cfg.Interface != result.Interface
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT rx,tx FROM server_traffic_samples
-		WHERE server_id=? AND sampled_at>=? AND sampled_at<? AND sampled_at<=?`, serverID, start.UnixNano(), end.UnixNano(), now.UnixNano())
+	// Complete hours are already folded. Use the current hour's raw samples
+	// up to now because signed node timestamps can be slightly ahead.
+	hour := now.UTC().Truncate(time.Hour)
+	rows, err := tx.QueryContext(ctx, `SELECT down,up FROM traffic_hours WHERE server_id=? AND kind='interface' AND bucket>=? AND bucket<?
+        UNION ALL SELECT rx,tx FROM server_traffic_samples WHERE server_id=? AND sampled_at>=? AND sampled_at<=?`, serverID, start.Unix(), hour.Unix(), serverID, hour.UnixNano(), now.UnixNano())
 	if err != nil {
 		return result, fmt.Errorf("read billing cycle: %w", err)
 	}

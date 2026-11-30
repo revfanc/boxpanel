@@ -23,6 +23,8 @@ func (a *api) registerServerPanel(register func(string, string, http.HandlerFunc
 	register("PUT", "/api/v1/servers/{id}/exit", a.saveServerExit, true)
 	register("DELETE", "/api/v1/servers/{id}/exit", a.deleteServerExit, true)
 	register("GET", "/api/v1/servers/{id}/status", a.serverStatus, true)
+	register("GET", "/api/v1/servers/{id}/traffic/history", a.trafficHistory(false), true)
+	register("GET", "/api/v1/users/{id}/traffic/history", a.trafficHistory(true), true)
 	register("GET", "/api/v1/servers/{id}/traffic", a.serverTraffic, true)
 	register("GET", "/api/v1/servers/{id}/alerts", a.serverAlertSettings, true)
 	register("PUT", "/api/v1/servers/{id}/alerts", a.alertSaveSettings, true)

@@ -1,3 +1,4 @@
+import { TrafficHistoryPanel } from '@/components/TrafficHistoryPanel'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { ServerBilling } from '@/components/AlertOverview'
@@ -27,6 +28,7 @@ export function ServerTrafficTab({ server }: { server: Server }) {
         <p className="text-sm text-muted-foreground">{t.users.upload} {bytes(forwarded.up)} · {t.users.download} {bytes(forwarded.down)}</p>
       </Panel>}
     </div>
+    <TrafficHistoryPanel key={server.id} scope="servers" id={server.id} forwarded={!!forwarded} />
     <Panel title={t.users.usageByUser}>
       {users.length === 0 ? <Empty>{t.servers.noTraffic}</Empty> :
         <table className="w-full table-fixed text-sm" aria-label={t.users.usageByUser}>

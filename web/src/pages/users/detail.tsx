@@ -1,3 +1,4 @@
+import { TrafficHistoryPanel } from '@/components/TrafficHistoryPanel'
 import { Link, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { QRCodeSVG } from 'qrcode.react'
@@ -88,6 +89,7 @@ export function UserDetailPage() {
         </> },
         { id: 'traffic', label: t.users.tabs.traffic, content: <>
           <Panel title={t.servers.userTraffic}><UserUsage user={current} trafficOnly /><UserActions user={current} scope="traffic" /></Panel>
+          <TrafficHistoryPanel key={current.id} scope="users" id={current.id} />
           <TrafficByServer user={current} />
         </> },
         { id: 'settings', label: t.users.tabs.settings, content: <Panel title={t.users.edit}>

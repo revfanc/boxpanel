@@ -143,6 +143,10 @@ func TestCollectorDeltasRecreationUnknownAndDelete(t *testing.T) {
 	if got := usage(t, w, 1); got != (amount{23, 50}) {
 		t.Fatal(got)
 	}
+	var history amount
+	if err := w.QueryRow(`SELECT sum(up),sum(down) FROM traffic_hours WHERE server_id=1 AND kind='user' AND user_id=1`).Scan(&history.up, &history.down); err != nil || history != (amount{23, 50}) {
+		t.Fatal("hourly local increments", history, err)
+	}
 	exec(t, w, "DELETE FROM users WHERE id=1")
 	must(t, c.Poll(ctx))
 	must(t, c.Flush(ctx))

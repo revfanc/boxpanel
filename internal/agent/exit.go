@@ -64,6 +64,13 @@ func (m *Master) recordExitReport(ctx context.Context, tx *sql.Tx, entryID int64
 		}
 	}
 	if report.Usage != nil {
+		var previous exitlink.Totals
+		if err := tx.QueryRowContext(ctx, "SELECT exit_traffic_up,exit_traffic_down FROM servers WHERE id=?", entryID).Scan(&previous.Up, &previous.Down); err != nil {
+			return fmt.Errorf("read forwarded traffic baseline: %w", err)
+		}
+		if err := db.RecordForwardedHour(ctx, tx, now, entryID, max(0, report.Usage.Up-previous.Up), max(0, report.Usage.Down-previous.Down)); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE servers SET exit_traffic_up=max(exit_traffic_up,?),
 			exit_traffic_down=max(exit_traffic_down,?) WHERE id=?`, report.Usage.Up, report.Usage.Down, entryID); err != nil {
 			return fmt.Errorf("store node exit totals: %w", err)

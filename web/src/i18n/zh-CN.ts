@@ -409,6 +409,14 @@ export const zhCN = {
     invalidName: '请输入 1–64 个字符的服务器名称，且不要包含控制字符。',
     empty: '暂无服务器，请刷新页面后重试。',
   },
+  trafficHistory: {
+    title: '流量趋势', metric: '统计口径', range: '时间范围', ranges: { '24h': '最近 24 小时', '7d': '最近 7 天', '30d': '最近 30 天' },
+    metrics: { user: '用户代理流量', interface: '网卡流量', forwarded: '出站转发流量' },
+    userHint: '上下行按用量入账时间（UTC）汇总。离线节点恢复后补报的用量计入收到报告的时段。',
+    interfaceHint: '按网卡采样时间（UTC）汇总。上传是网卡发送字节，下载是接收字节。',
+    forwardedHint: '按入账时间（UTC）汇总本机为托管链路转发的字节，包含链路探测。',
+    empty: '所选时段暂无记录。', details: '查看逐时段明细', time: '时段（UTC）', noRecord: '无记录',
+  },
   exitServers: {
     title: '出站设置', selectResource: '当前出站', defaultResource: '服务器默认出站', name: '新出站名称', add: '添加出站',
     nameHint: '使用字母、数字、空格、短横线或下划线，最多 64 字节。', unconfigured: '待配置',

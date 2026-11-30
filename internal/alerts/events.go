@@ -383,6 +383,9 @@ func (s *Service) evaluate(ctx context.Context, now time.Time) error {
 }
 
 func (r eventRecorder) serverBillingEvents(ctx context.Context, localSupported bool) error {
+	if err := db.PruneTrafficHours(ctx, r.tx, r.now); err != nil {
+		return err
+	}
 	if _, err := r.tx.ExecContext(ctx, `DELETE FROM server_traffic_samples WHERE server_id IN
 		(SELECT id FROM servers WHERE is_local=0) AND sampled_at<?`, r.now.AddDate(0, 0, -62).UnixNano()); err != nil {
 		return fmt.Errorf("prune remote interface samples: %w", err)
