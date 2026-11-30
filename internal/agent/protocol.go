@@ -32,7 +32,8 @@ const (
 	MaxTrafficUsers         = 10_000
 	ExitProtocol            = 3
 	ExternalProxyProtocol   = 4
-	ProtocolVersion         = ExternalProxyProtocol
+	InboundRoutingProtocol  = 5
+	ProtocolVersion         = InboundRoutingProtocol
 	MinNodeProtocol         = 2
 	MinMasterProtocol       = 2
 	InterfaceSamplesPath    = Prefix + "/interface-samples"

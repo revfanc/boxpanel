@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/db"
@@ -34,7 +35,7 @@ type ExitMonitor struct {
 	BootID          string
 	Logger          *slog.Logger
 	Maintenance     func(context.Context) (func(), bool)
-	OnTransition    func(context.Context, *sql.Tx, int64, string, time.Time, time.Time, bool) error
+	OnTransition    func(context.Context, *sql.Tx, int64, int64, string, time.Time, time.Time, bool) error
 
 	// Test seams for the loopback controller and kernel.
 	probe    func(context.Context, int, string, exitlink.Revision) (bool, error)
@@ -97,10 +98,9 @@ func (m ExitMonitor) currentTime() time.Time {
 
 func (m ExitMonitor) checkLink(ctx context.Context) error {
 	config, err := db.ReadLocalExit(ctx, m.Reader)
-	if err != nil || config.Outgoing == nil {
+	if err != nil || config.Outgoing == nil && len(config.Named) == 0 {
 		return err
 	}
-	revision := config.Outgoing.Revision
 	port, err := db.GetSetting(ctx, m.Reader, db.ClashAPIPort)
 	if err != nil {
 		return err
@@ -109,7 +109,29 @@ func (m ExitMonitor) checkLink(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	before, err := db.GetSetting(ctx, m.Reader, db.ExitProbe)
+	outbounds := config.Named
+	if config.Outgoing != nil {
+		outbounds = append(outbounds, *config.Outgoing)
+	}
+	// Probe independent paths together so one timeout does not delay every path.
+	results := make([]error, len(outbounds))
+	var wg sync.WaitGroup
+	for i, out := range outbounds {
+		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out) })
+	}
+	wg.Wait()
+	return errors.Join(results...)
+}
+
+func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Outbound) error {
+	revision := out.Revision
+	readProbe := func(q db.SettingsDB) (exitlink.Probe, error) {
+		if out.Name != "" {
+			return db.ReadNamedProbe(ctx, q, out.ID)
+		}
+		return db.GetSetting(ctx, q, db.ExitProbe)
+	}
+	before, err := readProbe(m.Reader)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -133,24 +155,35 @@ func (m ExitMonitor) checkLink(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if current.Outgoing == nil || current.Outgoing.Revision != revision {
+			active := current.Outgoing
+			if out.Name != "" {
+				active = current.OutboundNamed(out.Name)
+			}
+			if active == nil || active.Revision != revision {
 				return errObsoleteExitProbe
 			}
-			prior, err := db.GetSetting(ctx, tx, db.ExitProbe)
+			prior, err := readProbe(tx)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			if prior.Revision == revision && prior.CheckedAt >= result.CheckedAt {
 				return errObsoleteExitProbe
 			}
-			if err := db.SetSetting(ctx, tx, db.ExitProbe, result); err != nil {
+			var linkID int64
+			if out.Name != "" {
+				linkID = out.ID
+				err = db.SaveNamedProbe(ctx, tx, result)
+			} else {
+				err = db.SetSetting(ctx, tx, db.ExitProbe, result)
+			}
+			if err != nil {
 				return err
 			}
 			return db.RecordExitProbe(ctx, tx, local, result, func(ip string, incident int64, recovered bool) error {
 				if m.OnTransition == nil {
 					return nil
 				}
-				return m.OnTransition(ctx, tx, local, ip, time.Unix(incident, 0), now, recovered)
+				return m.OnTransition(ctx, tx, local, linkID, ip, time.Unix(incident, 0), now, recovered)
 			})
 		}
 	}

@@ -372,7 +372,7 @@ func (a *api) serverRemove(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, fmt.Errorf("read remote server for removal: %w", err))
 		return
 	}
-	if !a.writeExitChange(w, r, id, 0, true, func(ctx context.Context, tx *sql.Tx) error {
+	if !a.writeExitChange(w, r, id, 0, "", true, func(ctx context.Context, tx *sql.Tx) error {
 		return a.opts.Agents.RemoveServer(ctx, tx, id)
 	}) {
 		return

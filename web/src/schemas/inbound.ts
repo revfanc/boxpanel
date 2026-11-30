@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { hostSchema, portSchema, remarkSchema, byteLength } from '@/schemas/settings'
-import type { Inbound, InboundInput, InboundSuggestion, Protocol } from '@/types/api'
+import type { Inbound, InboundInput, InboundRoutePolicy, InboundSuggestion, Protocol } from '@/types/api'
 import { zhCN as t } from '@/i18n/zh-CN'
 
 export const inboundSchema = z.object({
@@ -56,4 +56,12 @@ export function inboundBody(values: InboundFormValues): InboundInput {
       ...(values.clear_obfs ? { obfs_password: '' } : values.obfs_password ? { obfs_password: values.obfs_password } : {}),
     },
   }
+}
+
+export function serializePolicy(policy: InboundRoutePolicy | null): InboundRoutePolicy | null {
+  if (!policy) return null
+  const domains = (lines: string[]) => lines.join(' ').split(/[\s,，]+/).filter(Boolean)
+  return { ...policy, rules: policy.rules.map(step => ({...step, match: {...step.match,
+    domains: domains(step.match.domains), domain_suffixes: domains(step.match.domain_suffixes),
+  }})) }
 }

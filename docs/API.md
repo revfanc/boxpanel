@@ -817,3 +817,11 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
   `sent`、`failed`）、`attempts`、`updated_at`、`grouped`，适用时包含 `username` 和固定的 `error` 代码。
   失败代码包括 `unsafe_destination`、`timeout`、`network_error`、`http_error`、`invalid_response`、
   `provider_rejected`、`retry_expired` 或 `channel_disabled`。响应省略服务商正文和请求 URL。
+
+### T9.8 命名出站与入站策略
+
+`GET/PUT/DELETE /servers/{id}/exit` 和 `POST /servers/{id}/exit/test` 接受可选查询参数 `name`，省略时操作服务器默认出站。GET 返回 `routing_supported`、`has_default` 和按名称排序的 `outbounds`。名称可含字母、数字、内部空格、短横线和下划线，最多 64 字节。命名出站使用 `mode=all`，按入站设置匹配条件。引用中的出站返回 409 `outbound_in_use`。
+
+创建或修改入站时可传 `"route_policy":{"default":"direct","rules":[{"match":{"presets":["streaming"]},"outbound":"media"}]}`。`direct` 为本机直连，`default` 指服务器默认出站，其余值引用本服务器的命名出站。每条规则支持 `presets`、`domains`、`domain_suffixes`。最多 32 条，按顺序首次命中。更新省略字段时保留原策略，显式传 `"inherit"` 恢复继承。带自定义策略的入站迁移服务器时须重新指定策略。
+
+节点协议 5 的 `desired.exit` 可含 `named` 出站列表和按入站 ID 索引的 `routes`。心跳 `exit.probes` 逐条报告命名出站探测，`exit.probe` 继续报告默认出站。

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -91,6 +92,9 @@ type exitServerChoice struct {
 }
 
 type exitServerView struct {
+	RoutingSupported  bool               `json:"routing_supported"`
+	Outbounds         []string           `json:"outbounds"`
+	HasDefault        bool               `json:"has_default"`
 	ExternalSupported bool               `json:"external_supported"`
 	ServerID          int64              `json:"server_id"`
 	Address           string             `json:"address"`
@@ -100,13 +104,51 @@ type exitServerView struct {
 	Forwarded         exitlink.Totals    `json:"forwarded"`
 }
 
+func requestedOutbound(r *http.Request) (string, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", invalid("name", "请刷新出站列表并重新选择出站。")
+	}
+	values, ok := query["name"]
+	if !ok {
+		return "", nil
+	}
+	if len(values) != 1 || !exitlink.ValidOutboundName(values[0]) {
+		return "", invalid("name", "请使用最多 64 字节的字母、数字、空格、短横线或下划线命名出站，并避开 direct 和 default。")
+	}
+	return values[0], nil
+}
+
+func validateOutboundSlot(ctx context.Context, tx *sql.Tx, id int64, name string) error {
+	if name == "" {
+		return nil
+	}
+	var supported, full bool
+	err := tx.QueryRowContext(ctx, `SELECT is_local OR protocol>=?, (SELECT count(*) FROM exit_links WHERE entry_id=s.id AND name<>'' AND name<>?)>=? FROM servers s WHERE id=? AND status<>'removed'`, agent.InboundRoutingProtocol, name, exitlink.MaxNamedOutbounds, id).Scan(&supported, &full)
+	if err != nil {
+		return fmt.Errorf("check outbound capacity: %w", err)
+	}
+	if !supported {
+		return exitUnavailable("exit_upgrade_required", "请升级此入站所在的节点并等待心跳后再配置命名出站。")
+	}
+	if full {
+		return invalid("name", "每台服务器最多保存 16 个命名出站，请先移除未使用的出站。")
+	}
+	return nil
+}
+
 func (a *api) serverExit(w http.ResponseWriter, r *http.Request) {
 	id, err := resourceID(r)
 	if err != nil {
 		a.resourceError(w, err)
 		return
 	}
-	out, err := a.readExitServer(r.Context(), id)
+	name, err := requestedOutbound(r)
+	if err != nil {
+		a.resourceError(w, err)
+		return
+	}
+	out, err := a.readExitServer(r.Context(), id, name)
 	if err != nil {
 		a.resourceError(w, err)
 		return
@@ -115,7 +157,7 @@ func (a *api) serverExit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (a *api) readExitServer(ctx context.Context, id int64) (exitServerView, error) {
+func (a *api) readExitServer(ctx context.Context, id int64, name string) (exitServerView, error) {
 	out := exitServerView{ServerID: id, Candidates: []exitServerChoice{}}
 	conn, err := a.readDB()
 	if err != nil {
@@ -132,6 +174,28 @@ func (a *api) readExitServer(ctx context.Context, id int64) (exitServerView, err
 	}
 	out.Address, out.Supported, out.Forwarded = entry.address, entry.supported(), entry.usage
 	out.ExternalSupported = entry.externalSupported()
+	out.RoutingSupported = entry.local || entry.protocol >= agent.InboundRoutingProtocol
+	out.Outbounds = []string{}
+	names, err := tx.QueryContext(ctx, "SELECT name FROM exit_links WHERE entry_id=? ORDER BY name", id)
+	if err != nil {
+		return out, fmt.Errorf("list available outbounds: %w", err)
+	}
+	defer names.Close()
+	for names.Next() {
+		var n string
+		if err := names.Scan(&n); err != nil {
+			return out, err
+		}
+		if n == "" {
+			out.HasDefault = true
+		} else {
+			out.Outbounds = append(out.Outbounds, n)
+		}
+	}
+	if err := names.Err(); err != nil {
+		return out, err
+	}
+	names.Close()
 	var external sql.NullString
 	var link exitLinkView
 	var target *exitServer
@@ -139,7 +203,7 @@ func (a *api) readExitServer(ctx context.Context, id int64) (exitServerView, err
 	var checked int64
 	var available *bool
 	var policyDown bool
-	err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0),port,mode,failure,rules,checked_at,available,policy_down,external_proxy FROM exit_links WHERE entry_id=?", id).
+	err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0),port,mode,failure,rules,checked_at,available,policy_down,external_proxy FROM exit_links WHERE entry_id=? AND name=?", id, name).
 		Scan(&link.ExitServerID, &link.Port, &link.Mode, &link.Failure, &rules, &checked, &available, &policyDown, &external)
 	if err == nil {
 		if err := json.Unmarshal([]byte(rules), &link.Rules); err != nil {
@@ -225,6 +289,11 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
+	name, err := requestedOutbound(r)
+	if err != nil {
+		a.resourceError(w, err)
+		return
+	}
 	var input exitInput
 	if !decodeResource(w, r, &input) {
 		return
@@ -239,6 +308,14 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 	} else if input.Mode == "" && input.Failure == "" {
 		policy.Rules.Presets = []string{"ai", "streaming"}
 	}
+	if name != "" {
+		if input.Mode != "" && input.Mode != exitlink.All || input.Rules != nil && len(input.Rules.Domains)+len(input.Rules.DomainSuffixes)+len(input.Rules.Presets) > 0 {
+			a.resourceError(w, invalid("rules", "请在入站路由策略中配置匹配条件。"))
+			return
+		}
+		policy.Mode = exitlink.All
+		policy.Rules = exitlink.Rules{}
+	}
 	if err := policy.Normalize(); err != nil {
 		a.resourceError(w, invalid("rules", "请检查分流方式、故障策略和预设。每类自定义规则最多 128 条，请输入不含通配符、端口或网址的域名。"))
 		return
@@ -249,8 +326,11 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.External != nil {
-		if a.writeExitChange(w, r, id, 0, false, func(ctx context.Context, tx *sql.Tx) error {
-			return saveExternalExit(ctx, tx, id, *input.External, policy, string(rules))
+		if a.writeExitChange(w, r, id, 0, name, false, func(ctx context.Context, tx *sql.Tx) error {
+			if err := validateOutboundSlot(ctx, tx, id, name); err != nil {
+				return err
+			}
+			return saveExternalExit(ctx, tx, id, name, *input.External, policy, string(rules))
 		}) {
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -271,7 +351,10 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 	if input.ExitServerID == local {
 		sockets, socketsErr = a.opts.ListeningPorts(r.Context())
 	}
-	if !a.writeExitChange(w, r, id, input.ExitServerID, false, func(ctx context.Context, tx *sql.Tx) error {
+	if !a.writeExitChange(w, r, id, input.ExitServerID, name, false, func(ctx context.Context, tx *sql.Tx) error {
+		if err := validateOutboundSlot(ctx, tx, id, name); err != nil {
+			return err
+		}
 		entry, err := scanExitServer(tx.QueryRowContext(ctx, exitServersSelect+" AND id=?", id))
 		if err != nil {
 			return fmt.Errorf("read entry server for exit settings: %w", err)
@@ -284,7 +367,7 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("read selected exit server: %w", err)
 		}
 		var previous int64
-		err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0) FROM exit_links WHERE entry_id=?", id).Scan(&previous)
+		err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0) FROM exit_links WHERE entry_id=? AND name=?", id, name).Scan(&previous)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read previous exit server: %w", err)
 		}
@@ -309,7 +392,7 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 			return exitUnavailable("exit_ports_pending", "请让出口节点上线并等待下一次端口上报，再保存出口设置。")
 		}
 		if same {
-			if _, err := tx.ExecContext(ctx, "UPDATE exit_links SET mode=?,failure=?,rules=? WHERE entry_id=?", policy.Mode, policy.Failure, string(rules), id); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE exit_links SET mode=?,failure=?,rules=? WHERE entry_id=? AND name=?", policy.Mode, policy.Failure, string(rules), id, name); err != nil {
 				return fmt.Errorf("update exit policy: %w", err)
 			}
 			return nil
@@ -341,11 +424,11 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=?", id); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=? AND name=?", id, name); err != nil {
 			return fmt.Errorf("replace former exit link: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO exit_links (entry_id,exit_id,port,password,mode,failure,rules)
-			VALUES (?,?,?,?,?,?,?)`, id, target.id, port, key, policy.Mode, policy.Failure, string(rules)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exit_links (entry_id,name,exit_id,port,password,mode,failure,rules)
+			VALUES (?,?,?,?,?,?,?,?)`, id, name, target.id, port, key, policy.Mode, policy.Failure, string(rules)); err != nil {
 			return fmt.Errorf("save private exit link: %w", err)
 		}
 		return nil
@@ -368,12 +451,29 @@ func (a *api) deleteServerExit(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
-	if !a.writeExitChange(w, r, id, 0, false, func(ctx context.Context, tx *sql.Tx) error {
+	name, err := requestedOutbound(r)
+	if err != nil {
+		a.resourceError(w, err)
+		return
+	}
+	if !a.writeExitChange(w, r, id, 0, name, false, func(ctx context.Context, tx *sql.Tx) error {
 		var exists int64
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM servers WHERE id=? AND status<>'removed'", id).Scan(&exists); err != nil {
 			return fmt.Errorf("read entry server for exit removal: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=?", id); err != nil {
+		ref := name
+		if ref == "" {
+			ref = exitlink.DefaultTarget
+		}
+		var used bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbounds WHERE server_id=? AND (json_extract(route_policy,'$.default')=? OR EXISTS (SELECT 1 FROM json_each(route_policy,'$.rules') WHERE json_extract(value,'$.outbound')=?)))`, id, ref, ref).Scan(&used)
+		if err != nil {
+			return fmt.Errorf("check inbound route references: %w", err)
+		}
+		if used {
+			return conflict("outbound_in_use", "name", "请先修改引用此出站的入站路由策略，再移除出站。")
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=? AND name=?", id, name); err != nil {
 			return fmt.Errorf("disable exit link: %w", err)
 		}
 		return nil
@@ -387,15 +487,15 @@ var errApplyLocalExit = errors.New("exit change needs local apply")
 
 // Decide inside the writer transaction. A concurrent move involving the local
 // server must not commit a DB-only change that leaves the local core stale.
-func (a *api) writeExitChange(w http.ResponseWriter, r *http.Request, id, target int64, includeIncoming bool, mutate singbox.Mutation) bool {
+func (a *api) writeExitChange(w http.ResponseWriter, r *http.Request, id, target int64, name string, includeIncoming bool, mutate singbox.Mutation) bool {
 	conn, err := a.writeDB()
 	if err == nil {
 		err = transactInbound(r.Context(), conn, func(ctx context.Context, tx *sql.Tx) error {
 			var local bool
 			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM servers s WHERE s.is_local=1 AND (
 		s.id IN (?,?) OR EXISTS(SELECT 1 FROM exit_links l WHERE
-		(l.entry_id=? AND l.exit_id=s.id) OR (? AND l.exit_id=? AND l.entry_id=s.id))))`,
-				id, target, id, includeIncoming, id).Scan(&local)
+		(l.entry_id=? AND (? OR l.name=?) AND l.exit_id=s.id) OR (? AND l.exit_id=? AND l.entry_id=s.id))))`,
+				id, target, id, includeIncoming, name, includeIncoming, id).Scan(&local)
 			if err != nil {
 				return fmt.Errorf("determine local impact of exit change: %w", err)
 			}

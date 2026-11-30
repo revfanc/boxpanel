@@ -50,7 +50,7 @@ type Master struct {
 	// to apply. It shares the transaction and deduplication with local stops.
 	OnStopped          func(context.Context, *sql.Tx, int64, string, time.Time) error
 	OnAvailability     func(ctx context.Context, tx *sql.Tx, id int64, address string, lastSeen, now time.Time, recovered bool) error
-	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id int64, address string, incident, now time.Time, recovered bool) error
+	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id, linkID int64, address string, incident, now time.Time, recovered bool) error
 	Logger             *slog.Logger
 	writer, reader     *sql.DB
 	now                func() time.Time

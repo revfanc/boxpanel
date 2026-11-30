@@ -315,13 +315,17 @@ func (r eventRecorder) coreEvent(ctx context.Context, running bool) error {
 
 // ExitAvailability uses the alert outbox for a confirmed fault and recovery.
 // Address identifies the exit, and ServerID identifies the affected entry.
-func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID int64, address string, incident, now time.Time, recovered bool) error {
+func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID, linkID int64, address string, incident, now time.Time, recovered bool) error {
 	r, err := recorder(ctx, tx, now)
 	if err != nil || !r.cfg.Events[exitDown] {
 		return err
 	}
 	r.serverID, r.address = entryID, address
-	key := r.serverKey(exitDown, incident.Unix())
+	suffix := ""
+	if linkID != 0 {
+		suffix = fmt.Sprintf("/outbound/%d", linkID)
+	}
+	key := r.serverKey(exitDown, incident.Unix()) + suffix
 	event := Event{Key: key, Kind: exitDown}
 	if recovered {
 		var alerted bool
@@ -331,7 +335,7 @@ func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID int6
 		if !alerted {
 			return nil
 		}
-		event = Event{Key: r.serverKey(exitRecovered, incident.Unix()), Kind: exitRecovered}
+		event = Event{Key: r.serverKey(exitRecovered, incident.Unix()) + suffix, Kind: exitRecovered}
 	}
 	_, err = r.record(ctx, event)
 	return err

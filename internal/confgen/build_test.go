@@ -89,6 +89,21 @@ func TestServerGolden(t *testing.T) {
 				UpMbps: 100, DownMbps: 200, ObfsPassword: "test-only-obfs-password", PortHopping: PortHopping{Enabled: true, Start: 20000, End: 30000}})
 		}},
 		{"no_inbounds", func(s *Snapshot, _ *Options) { s.Inbounds = nil }},
+		{"inbound_routing", func(s *Snapshot, _ *Options) {
+			inbounds := s.Inbounds
+			configureExit(s, exitlink.All, exitlink.Block, false)
+			s.Inbounds = inbounds
+			named := *s.Exit.Outgoing
+			named.Name, named.ID, named.Port = "media", 71, 20002
+			s.Exit.Named = []exitlink.Outbound{named}
+			s.Exit.Routes = map[int64]exitlink.RoutePolicy{
+				1: {Default: "media", Rules: []exitlink.RouteStep{
+					{Match: exitlink.Rules{Domains: []string{"direct.example.org"}}, Outbound: "direct"},
+					{Match: exitlink.Rules{Presets: []string{"ai"}}, Outbound: "default"},
+				}},
+				2: {Default: "direct"},
+			}
+		}},
 		{"exit_split", func(s *Snapshot, _ *Options) {
 			configureExit(s, exitlink.Split, exitlink.Block, false)
 			s.Exit.Incoming = []exitlink.Inbound{{ID: 34, Source: "2001:db8::2", Port: 20001, Password: s.Exit.Outgoing.Password}}

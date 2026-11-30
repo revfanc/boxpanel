@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,9 +15,10 @@ import (
 var ErrExitRemoved = errors.New("server removed; clear its managed exit links")
 
 type ExitReport struct {
-	Probe *exitlink.Probe  `json:"probe,omitempty"`
-	Usage *exitlink.Totals `json:"usage,omitempty"`
-	Ports string           `json:"ports,omitempty"`
+	Probes []exitlink.Probe `json:"probes,omitempty"`
+	Probe  *exitlink.Probe  `json:"probe,omitempty"`
+	Usage  *exitlink.Totals `json:"usage,omitempty"`
+	Ports  string           `json:"ports,omitempty"`
 }
 
 func (r *ExitReport) Valid(protocol int) bool {
@@ -31,7 +33,23 @@ func (r *ExitReport) Valid(protocol int) bool {
 			return false
 		}
 	}
-	p := r.Probe
+	if len(r.Probes) > exitlink.MaxNamedOutbounds || len(r.Probes) > 0 && protocol < InboundRoutingProtocol {
+		return false
+	}
+	seen := make(map[int64]bool)
+	if r.Probe != nil {
+		seen[r.Probe.ID] = true
+	}
+	for i := range r.Probes {
+		p := &r.Probes[i]
+		if seen[p.ID] || !validExitProbe(p) {
+			return false
+		}
+		seen[p.ID] = true
+	}
+	return validExitProbe(r.Probe)
+}
+func validExitProbe(p *exitlink.Probe) bool {
 	return p == nil || p.ID > 0 && p.Version > 0 && p.CheckedAt > 0 && p.Available != nil &&
 		(p.Failures == 2 && !*p.Available || p.Failures >= 0 && p.Failures < 2 && *p.Available)
 }
@@ -51,18 +69,43 @@ func (m *Master) recordExitReport(ctx context.Context, tx *sql.Tx, entryID int64
 			return fmt.Errorf("store node exit totals: %w", err)
 		}
 	}
-	if p := report.Probe; p != nil && p.CheckedAt >= now.Add(-exitlink.ProbeExpires).Unix() && p.CheckedAt <= now.Unix()+maxClockSkew {
+	record := func(p *exitlink.Probe, linkID int64) error {
+		if p == nil || p.CheckedAt < now.Add(-exitlink.ProbeExpires).Unix() || p.CheckedAt > now.Unix()+maxClockSkew {
+			return nil
+		}
 		return db.RecordExitProbe(ctx, tx, entryID, *p, func(targetIP string, incident int64, recovered bool) error {
 			if m.OnExitAvailability == nil {
 				return nil
 			}
-			return m.OnExitAvailability(ctx, tx, entryID, targetIP, time.Unix(incident, 0), now, recovered)
+			return m.OnExitAvailability(ctx, tx, entryID, linkID, targetIP, time.Unix(incident, 0), now, recovered)
 		})
+	}
+	if err := record(report.Probe, 0); err != nil {
+		return err
+	}
+	for i := range report.Probes {
+		p := &report.Probes[i]
+		if err := record(p, p.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func replaceExitMirror(ctx context.Context, tx *sql.Tx, cfg *exitlink.Configuration) error {
+	var revisions []exitlink.Revision
+	if cfg != nil {
+		for _, out := range cfg.Named {
+			revisions = append(revisions, out.Revision)
+		}
+	}
+	raw, err := json.Marshal(revisions)
+	if err != nil {
+		return fmt.Errorf("encode outbound revisions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbound_probes WHERE NOT EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,'$.id')=link_id AND json_extract(value,'$.revision')=json_extract(sample,'$.revision'))`, string(raw)); err != nil {
+		return fmt.Errorf("remove obsolete outbound samples: %w", err)
+	}
 	if cfg == nil || cfg.Empty() {
 		if err := db.DeleteSetting(ctx, tx, db.AgentExit); err != nil {
 			return err
@@ -98,10 +141,18 @@ func (n *Node) exitReport(ctx context.Context) *ExitReport {
 	if p, err := db.GetSetting(ctx, n.Reader, db.ExitProbe); err == nil && p.Available != nil {
 		report.Probe = &p
 	}
+	if n.masterProtocol >= InboundRoutingProtocol {
+		cfg, _ := db.GetSetting(ctx, n.Reader, db.AgentExit)
+		for _, out := range cfg.Named {
+			if p, err := db.ReadNamedProbe(ctx, n.Reader, out.ID); err == nil && p.Revision == out.Revision && p.Available != nil {
+				report.Probes = append(report.Probes, p)
+			}
+		}
+	}
 	if s, err := db.GetSetting(ctx, n.Reader, db.ExitUsage); err == nil {
 		report.Usage = &s.Total
 	}
-	if report.Ports == "" && report.Probe == nil && report.Usage == nil {
+	if report.Ports == "" && report.Probe == nil && len(report.Probes) == 0 && report.Usage == nil {
 		return nil
 	}
 	return report

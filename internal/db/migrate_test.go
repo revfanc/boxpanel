@@ -326,3 +326,38 @@ func TestExternalExitMigrationPreservesExistingLinks(t *testing.T) {
 		t.Fatal("migration reused a retired link identity", err)
 	}
 }
+
+func TestInboundRoutingMigratesExistingLink(t *testing.T) {
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "v17.db")+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range names[:17] {
+		data, err := migrations.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: data}
+	}
+	if err := migrate(t.Context(), conn, legacy); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `INSERT INTO exit_links(id,entry_id,revision,port,password,external_proxy,mode,failure,rules,checked_at,available,incident_at)
+      VALUES(17,1,4,443,'','{"host":"example.org"}','all','block','{}',53,0,21);
+      UPDATE sqlite_sequence SET seq=42 WHERE name='exit_links';
+      INSERT INTO inbounds(tag,protocol,port,options,created_at,updated_at) VALUES('in','vless_reality',443,'{}',1,1);`)
+	if err := Migrate(t.Context(), conn); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	if err := conn.QueryRow(`SELECT name='' AND revision=4 AND checked_at=53 AND incident_at=21 AND available=0 AND json_extract(external_proxy,'$.host')='example.org'
+      AND (SELECT route_policy IS NULL FROM inbounds) AND (SELECT seq=42 FROM sqlite_sequence WHERE name='exit_links') FROM exit_links WHERE id=17`).Scan(&ok); err != nil || !ok {
+		t.Fatal("existing policy, probe or link identity lost", err)
+	}
+}

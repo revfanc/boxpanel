@@ -12,8 +12,10 @@ export const serverStatusQuery = (id: number) => queryOptions({
 export const serverTrafficQuery = (id: number) => queryOptions({
   queryKey: [...queryKeys.servers, id, 'traffic'], queryFn: ({ signal }) => api<ServerTraffic>(`/servers/${id}/traffic`, { signal }), refetchInterval: 30_000,
 })
-export const serverExitQuery = (id: number) => queryOptions({
-  queryKey: [...queryKeys.servers, id, 'exit'], queryFn: ({ signal }) => api<ServerExit>(`/servers/${id}/exit`, { signal }), refetchInterval: 10_000,
+export const outboundPath = (id: number, name = '', test = false) =>
+  `/servers/${id}/exit${test ? '/test' : ''}${name ? '?name=' + encodeURIComponent(name) : ''}` as const
+export const serverExitQuery = (id: number, name = '') => queryOptions({
+  queryKey: [...queryKeys.servers, id, 'exit', name], queryFn: ({ signal }) => api<ServerExit>(outboundPath(id, name), { signal }), refetchInterval: 10_000,
 })
 export const overviewQuery = queryOptions({
   queryKey: queryKeys.overview, queryFn: ({ signal }) => api<PanelOverview>('/overview', { signal }), refetchInterval: 15_000,

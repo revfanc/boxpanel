@@ -45,6 +45,7 @@ func TestExitLoopback(t *testing.T) {
 		down                bool
 		reachable, rejected []string
 	}{
+		{name: "inbound", mode: exitlink.All, failure: exitlink.Block, reachable: []string{"all.test", "fallback.via-exit.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "split", mode: exitlink.Split, failure: exitlink.Block,
 			reachable: []string{"chatgpt.com", "claude.ai", "ai.via-exit.test", "direct.test", "xyvia-exit.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
 		{name: "all", mode: exitlink.All, failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
@@ -66,6 +67,15 @@ func TestExitLoopback(t *testing.T) {
 				Policy: exitlink.Policy{Mode: tc.mode, Failure: tc.failure, Rules: exitlink.Rules{
 					Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"via-exit.test"},
 				}}}
+			if tc.name == "inbound" {
+				named := *f.snapshot.Exit.Outgoing
+				named.Name = "remote"
+				f.snapshot.Exit = exitlink.Configuration{Named: []exitlink.Outbound{named}, Routes: map[int64]exitlink.RoutePolicy{
+					1: {Default: "direct"}, 2: {Default: "remote", Rules: []exitlink.RouteStep{
+						{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"via-exit.test"}}, Outbound: "direct"},
+					}},
+				}}
+			}
 			if tc.down {
 				f.snapshot.ExitProbe = exitlink.Probe{Revision: key, Available: new(false), PolicyDown: true}
 			}
@@ -138,6 +148,18 @@ func TestExitLoopback(t *testing.T) {
 				t.Run(host, func(t *testing.T) {
 					requireRejectedGET(t, mixed.address(), host, port)
 				})
+			}
+			if tc.name == "inbound" {
+				otherPort := reserveTCP(t)
+				other := loopbackClient(t, f.client, "reality", otherPort.port())
+				other["dns"] = hostsDNS(object{})
+				core := startCore(t, binary, "second-client", other, otherPort.release, secrets)
+				core.waitTCP(t, otherPort.address())
+				status, body, err := proxyGET(otherPort.address(), fmt.Sprintf("http://direct.test:%d/", port))
+				if err != nil || status != http.StatusOK || body != targetBody {
+					t.Fatal("direct inbound could not reach its local answer", status, err)
+				}
+				requireRejectedGET(t, otherPort.address(), "all.test", port)
 			}
 			exitCore.assertAlive(t)
 			entryCore.assertAlive(t)

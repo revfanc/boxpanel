@@ -666,3 +666,7 @@ IP 分流使用 RIPE RIS 观察到的 BGP 起源前缀。Netflix 使用 Open Con
 HTTP 和 HTTPS 出口只转发 TCP。SOCKS5 的 UDP 取决于上游是否支持 UDP ASSOCIATE。「测试连接」通过代理发起 HTTPS 请求，只验证 TCP、认证及这次请求实际使用的出口 IP。配置生效后的定时探测继续使用内核专用出站。域名由上游代理解析，代理端的目标地址访问控制由提供商管理。
 
 [sing-box 1.14.4 SOCKS 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/socks.md) · [HTTP 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/http.md)
+
+### T9.8 入站路由
+
+每个启用的用户入站可设置有序目的地规则及默认出站。每条规则内各匹配条件取并集。首条命中后使用对应出站，否则使用该入站的默认选择。走本机直连或故障回退的请求继续通过本机 DNS 和私有目标检查。阻断策略只影响当前规则匹配的请求。缺失的引用按阻断处理。相同用户和链路复用一个带用户计数标记的出站。每条链路有独立探测，托管目标仍只转发一跳。

@@ -1,3 +1,4 @@
+import { RoutingEditor } from './routing'
 import { useId, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useForm, useWatch } from 'react-hook-form'
@@ -13,8 +14,8 @@ import { inboundQuery, refreshResources, serversQuery } from '@/lib/resources'
 import { api } from '@/lib/api'
 import { inboundListPath } from '@/lib/navigation'
 import { useOperation } from '@/hooks/use-operation'
-import { inboundSchema, inboundDefaults, inboundBody, type InboundFormValues } from '@/schemas/inbound'
-import type { Inbound, InboundSuggestion, Protocol, RealityTarget, Server } from '@/types/api'
+import { serializePolicy, inboundSchema, inboundDefaults, inboundBody, type InboundFormValues } from '@/schemas/inbound'
+import type { Inbound, InboundRoutePolicy, InboundSuggestion, Protocol, RealityTarget, Server } from '@/types/api'
 import { zhCN as t } from '@/i18n/zh-CN'
 
 type InboundFormProps = {
@@ -44,7 +45,11 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
   const values = useWatch({ control: form.control })
   const remote = target ? !target.is_local : !!existing?.key_status
   const moving = !!existing && !!target && target.id !== existing.server_id
-  const changesConfig = moving || !existing || JSON.stringify(appliedFields(values)) !== JSON.stringify(appliedFields(inboundDefaults(protocol, existing)))
+  const routingServer = target?.id ?? existing?.server_id
+  const [routeEdit, setRouteEdit] = useState<{ server?: number; policy: InboundRoutePolicy | null }>()
+  const editedRoute = routeEdit && routeEdit.server === routingServer ? routeEdit : undefined
+  const policy = editedRoute ? editedRoute.policy : moving ? null : existing?.route_policy ?? null
+  const changesConfig = !!editedRoute || moving || !existing || JSON.stringify(appliedFields(values)) !== JSON.stringify(appliedFields(inboundDefaults(protocol, existing)))
   const errors = form.formState.errors
   const save = useOperation()
   const recommend = useOperation()
@@ -61,6 +66,7 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
       onBusy?.(true)
       const body = inboundBody(remote || moving ? { ...data, short_ids: '' } : data)
       if (target) body.server_id = target.id
+      if (editedRoute || moving) body.route_policy = serializePolicy(policy) ?? 'inherit'
       void save.run(() => api<Inbound>(existing ? `/inbounds/${existing.id}` : '/inbounds', { method: existing ? 'PUT' : 'POST', body }), async (inbound) => { await refreshResources(client); if (onSaved) await onSaved(inbound); else void navigate('/inbounds') }).finally(() => onBusy?.(false))
     })}>
       <fieldset disabled={save.pending} className="min-w-0 space-y-5">
@@ -105,6 +111,7 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
             </>}
           </div>
         </details>
+        <RoutingEditor serverID={routingServer} value={policy} onChange={policy => setRouteEdit({server:routingServer,policy})} />
         {remote && <Notice>{t.inbounds.remoteCheck}</Notice>}
         {moving && <Notice>{t.inbounds.moveHint}</Notice>}
         {changesConfig && <p className="text-sm text-muted-foreground">{remote ? t.inbounds.remoteApply : t.common.applyHint}</p>}
