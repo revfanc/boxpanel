@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/agent"
-	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
@@ -92,6 +91,7 @@ type exitServerChoice struct {
 }
 
 type exitServerView struct {
+	Shared            []string           `json:"shared_outbounds"`
 	RoutingSupported  bool               `json:"routing_supported"`
 	Outbounds         []string           `json:"outbounds"`
 	HasDefault        bool               `json:"has_default"`
@@ -196,6 +196,10 @@ func (a *api) readExitServer(ctx context.Context, id int64, name string) (exitSe
 		return out, err
 	}
 	names.Close()
+	out.Shared, err = sharedNames(ctx, tx, id)
+	if err != nil {
+		return out, err
+	}
 	var external sql.NullString
 	var link exitLinkView
 	var target *exitServer
@@ -205,6 +209,15 @@ func (a *api) readExitServer(ctx context.Context, id int64, name string) (exitSe
 	var policyDown bool
 	err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0),port,mode,failure,rules,checked_at,available,policy_down,external_proxy FROM exit_links WHERE entry_id=? AND name=?", id, name).
 		Scan(&link.ExitServerID, &link.Port, &link.Mode, &link.Failure, &rules, &checked, &available, &policyDown, &external)
+	detached := false
+	if name != "" && errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0),external_proxy,failure FROM shared_outbounds WHERE name=? AND (exit_id IS NULL OR exit_id<>?)", name, id).Scan(&link.ExitServerID, &external, &link.Failure)
+		detached = err == nil
+		if detached {
+			link.Mode = exitlink.All
+			rules = `{"presets":[],"domains":[],"domain_suffixes":[]}`
+		}
+	}
 	if err == nil {
 		if err := json.Unmarshal([]byte(rules), &link.Rules); err != nil {
 			return out, fmt.Errorf("read saved exit rules; restore or reenter the rules")
@@ -232,7 +245,7 @@ func (a *api) readExitServer(ctx context.Context, id int64, name string) (exitSe
 			return out, fmt.Errorf("read exit candidate: %w", err)
 		}
 		selected := candidate.id == link.ExitServerID
-		reason := candidate.candidateReason(entry, selected, now)
+		reason := candidate.candidateReason(entry, selected && !detached, now)
 		out.Candidates = append(out.Candidates, exitServerChoice{candidate.id, candidate.name, candidate.address, reason})
 		if selected {
 			target = &candidate
@@ -240,6 +253,9 @@ func (a *api) readExitServer(ctx context.Context, id int64, name string) (exitSe
 	}
 	if out.Link != nil {
 		link.Status = exitStatus(entry, target, available, policyDown, checked, now, link.Failure)
+		if detached {
+			link.Status = "detached"
+		}
 		if checked > 0 {
 			link.CheckedAt = &checked
 		}
@@ -276,6 +292,7 @@ func exitStatus(entry exitServer, target *exitServer, available *bool, policyDow
 }
 
 type exitInput struct {
+	Shared       bool            `json:"shared"`
 	External     *proxyInput     `json:"external_proxy"`
 	ExitServerID int64           `json:"exit_server_id"`
 	Mode         string          `json:"mode"`
@@ -325,117 +342,107 @@ func (a *api) saveServerExit(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
+	if input.Shared && name == "" {
+		a.resourceError(w, invalid("name", "请先为共享出站命名。"))
+		return
+	}
+	if a.writeExitChange(w, r, id, input.ExitServerID, name, false, func(ctx context.Context, tx *sql.Tx) error {
+		return a.saveOutboundGroup(ctx, tx, id, name, input, policy, string(rules))
+	}) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (a *api) saveOutboundInstance(ctx context.Context, tx *sql.Tx, id int64, name string, input exitInput, policy exitlink.Policy, rules string) error {
+	if err := validateOutboundSlot(ctx, tx, id, name); err != nil {
+		return err
+	}
 	if input.External != nil {
-		if a.writeExitChange(w, r, id, 0, name, false, func(ctx context.Context, tx *sql.Tx) error {
-			if err := validateOutboundSlot(ctx, tx, id, name); err != nil {
-				return err
-			}
-			return saveExternalExit(ctx, tx, id, name, *input.External, policy, string(rules))
-		}) {
-			w.WriteHeader(http.StatusNoContent)
-		}
-		return
+		return saveExternalExit(ctx, tx, id, name, *input.External, policy, rules)
 	}
-	reader, err := a.readDB()
-	if err != nil {
-		a.resourceError(w, err)
-		return
-	}
-	local, err := db.LocalServerID(r.Context(), reader)
-	if err != nil {
-		a.resourceError(w, err)
-		return
+	if input.ExitServerID == id {
+		return invalid("exit_server_id", "托管出站与入站不能在同一台服务器。请选择其他目标。")
 	}
 	var sockets map[sysinfo.Socket]bool
 	var socketsErr error
-	if input.ExitServerID == local {
-		sockets, socketsErr = a.opts.ListeningPorts(r.Context())
+	entry, err := scanExitServer(tx.QueryRowContext(ctx, exitServersSelect+" AND id=?", id))
+	if err != nil {
+		return fmt.Errorf("read entry server for exit settings: %w", err)
 	}
-	if !a.writeExitChange(w, r, id, input.ExitServerID, name, false, func(ctx context.Context, tx *sql.Tx) error {
-		if err := validateOutboundSlot(ctx, tx, id, name); err != nil {
-			return err
-		}
-		entry, err := scanExitServer(tx.QueryRowContext(ctx, exitServersSelect+" AND id=?", id))
-		if err != nil {
-			return fmt.Errorf("read entry server for exit settings: %w", err)
-		}
-		target, err := scanExitServer(tx.QueryRowContext(ctx, exitServersSelect+" AND id=?", input.ExitServerID))
-		if errors.Is(err, sql.ErrNoRows) {
-			return unavailableServer()
-		}
-		if err != nil {
-			return fmt.Errorf("read selected exit server: %w", err)
-		}
-		var previous int64
-		err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0) FROM exit_links WHERE entry_id=? AND name=?", id, name).Scan(&previous)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("read previous exit server: %w", err)
-		}
-		same := previous == target.id
-		if !entry.supported() || !target.supported() {
-			return exitUnavailable("exit_upgrade_required", "请先升级入口或出口节点的 boxpanel，并等节点重新上报心跳。")
-		}
-		if err := checkInboundServer(entry.inboundServer); err != nil {
-			return err
-		}
-		if entry.address == "" {
-			return exitUnavailable("exit_address_required", "请检查入口服务器的出站 HTTPS 和 DNS，等待公网 IP 自动探测后重试。")
-		}
-		switch target.candidateReason(entry, same, time.Now().Unix()) {
-		case "pending":
-			return unavailableServer()
-		case "address_required":
-			return exitUnavailable("exit_address_required", "请检查出口节点的版本、出站 HTTPS 和 DNS，等待其上报公网 IP 后重试。")
-		case "address_family":
-			return exitUnavailable("exit_address_family", "请让入口和出口的链路公网 IP 同为 IPv4 或同为 IPv6。")
-		case "ports_pending":
-			return exitUnavailable("exit_ports_pending", "请让出口节点上线并等待下一次端口上报，再保存出口设置。")
-		}
-		if same {
-			if _, err := tx.ExecContext(ctx, "UPDATE exit_links SET mode=?,failure=?,rules=? WHERE entry_id=? AND name=?", policy.Mode, policy.Failure, string(rules), id, name); err != nil {
-				return fmt.Errorf("update exit policy: %w", err)
-			}
-			return nil
-		}
-		localSockets := sockets
-		if target.local {
-			if socketsErr != nil {
-				return exitUnavailable("exit_ports_pending", "未能检查主控端口，请检查 ss 命令权限后重试。")
-			}
-		} else {
-			ports, err := exitlink.DecodePorts(target.ports)
-			if err != nil {
-				return fmt.Errorf("decode exit server port inventory: %w", err)
-			}
-			localSockets = make(map[sysinfo.Socket]bool, len(ports))
-			for _, port := range ports {
-				localSockets[sysinfo.Socket{Port: port, Proto: "tcp"}] = true
-			}
-		}
-		reservations, err := a.inboundReservations(ctx, tx, localSockets, target.inboundServer)
-		if err != nil {
-			return err
-		}
-		port, err := reservations.suggestExit()
-		if err != nil {
-			return err
-		}
-		key, err := exitlink.NewPassword()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=? AND name=?", id, name); err != nil {
-			return fmt.Errorf("replace former exit link: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO exit_links (entry_id,name,exit_id,port,password,mode,failure,rules)
-			VALUES (?,?,?,?,?,?,?,?)`, id, name, target.id, port, key, policy.Mode, policy.Failure, string(rules)); err != nil {
-			return fmt.Errorf("save private exit link: %w", err)
+	target, err := scanExitServer(tx.QueryRowContext(ctx, exitServersSelect+" AND id=?", input.ExitServerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return unavailableServer()
+	}
+	if err != nil {
+		return fmt.Errorf("read selected exit server: %w", err)
+	}
+	var previous int64
+	err = tx.QueryRowContext(ctx, "SELECT coalesce(exit_id,0) FROM exit_links WHERE entry_id=? AND name=?", id, name).Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read previous exit server: %w", err)
+	}
+	same := previous == target.id
+	if !entry.supported() || !target.supported() {
+		return exitUnavailable("exit_upgrade_required", "请先升级入口或出口节点的 boxpanel，并等节点重新上报心跳。")
+	}
+	if err := checkInboundServer(entry.inboundServer); err != nil {
+		return err
+	}
+	if entry.address == "" {
+		return exitUnavailable("exit_address_required", "请检查入口服务器的出站 HTTPS 和 DNS，等待公网 IP 自动探测后重试。")
+	}
+	switch target.candidateReason(entry, same, time.Now().Unix()) {
+	case "pending":
+		return unavailableServer()
+	case "address_required":
+		return exitUnavailable("exit_address_required", "请检查出口节点的版本、出站 HTTPS 和 DNS，等待其上报公网 IP 后重试。")
+	case "address_family":
+		return exitUnavailable("exit_address_family", "请让入口和出口的链路公网 IP 同为 IPv4 或同为 IPv6。")
+	case "ports_pending":
+		return exitUnavailable("exit_ports_pending", "请让出口节点上线并等待下一次端口上报，再保存出口设置。")
+	}
+	if same {
+		if _, err := tx.ExecContext(ctx, "UPDATE exit_links SET mode=?,failure=?,rules=? WHERE entry_id=? AND name=?", policy.Mode, policy.Failure, rules, id, name); err != nil {
+			return fmt.Errorf("update exit policy: %w", err)
 		}
 		return nil
-	}) {
-		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	localSockets := sockets
+	if target.local {
+		localSockets, socketsErr = a.opts.ListeningPorts(ctx)
+		if socketsErr != nil {
+			return exitUnavailable("exit_ports_pending", "未能检查主控端口，请检查 ss 命令权限后重试。")
+		}
+	} else {
+		ports, err := exitlink.DecodePorts(target.ports)
+		if err != nil {
+			return fmt.Errorf("decode exit server port inventory: %w", err)
+		}
+		localSockets = make(map[sysinfo.Socket]bool, len(ports))
+		for _, port := range ports {
+			localSockets[sysinfo.Socket{Port: port, Proto: "tcp"}] = true
+		}
+	}
+	reservations, err := a.inboundReservations(ctx, tx, localSockets, target.inboundServer)
+	if err != nil {
+		return err
+	}
+	port, err := reservations.suggestExit()
+	if err != nil {
+		return err
+	}
+	key, err := exitlink.NewPassword()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=? AND name=?", id, name); err != nil {
+		return fmt.Errorf("replace former exit link: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO exit_links (entry_id,name,exit_id,port,password,mode,failure,rules)
+			VALUES (?,?,?,?,?,?,?,?)`, id, name, target.id, port, key, policy.Mode, policy.Failure, rules); err != nil {
+		return fmt.Errorf("save private exit link: %w", err)
+	}
+	return nil
 }
 
 func exitUnavailable(code, hint string) error {
@@ -470,6 +477,13 @@ func (a *api) deleteServerExit(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return fmt.Errorf("check inbound route references: %w", err)
 		}
+		var shared bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM shared_outbounds WHERE name=?)", name).Scan(&shared); err != nil {
+			return err
+		}
+		if shared {
+			return deleteSharedOutbound(ctx, tx, name)
+		}
 		if used {
 			return conflict("outbound_in_use", "name", "请先修改引用此出站的入站路由策略，再移除出站。")
 		}
@@ -494,8 +508,8 @@ func (a *api) writeExitChange(w http.ResponseWriter, r *http.Request, id, target
 			var local bool
 			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM servers s WHERE s.is_local=1 AND (
 		s.id IN (?,?) OR EXISTS(SELECT 1 FROM exit_links l WHERE
-		(l.entry_id=? AND (? OR l.name=?) AND l.exit_id=s.id) OR (? AND l.exit_id=? AND l.entry_id=s.id))))`,
-				id, target, id, includeIncoming, name, includeIncoming, id).Scan(&local)
+		(l.entry_id=? AND (? OR l.name=?) AND l.exit_id=s.id) OR (? AND l.exit_id=? AND l.entry_id=s.id) OR (l.name=? AND EXISTS(SELECT 1 FROM shared_outbounds WHERE name=l.name) AND s.id IN (l.exit_id,l.entry_id)))))`,
+				id, target, id, includeIncoming, name, includeIncoming, id, name).Scan(&local)
 			if err != nil {
 				return fmt.Errorf("determine local impact of exit change: %w", err)
 			}

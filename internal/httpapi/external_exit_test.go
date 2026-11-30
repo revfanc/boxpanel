@@ -123,6 +123,33 @@ func TestNamedOutboundsAndInboundRoutes(t *testing.T) {
 	}
 }
 
+func TestSharedOutboundAcrossServers(t *testing.T) {
+	f := newResources(t, false)
+	if _, err := f.conn.Exec("INSERT INTO servers(id,name,public_host,status,protocol) VALUES(2,'edge','edge.example.org','online',5)"); err != nil {
+		t.Fatal(err)
+	}
+	const first = "servers/1/exit?name=media"
+	const second = "servers/2/exit?name=media"
+	f.call(t, "PUT", first, `{"shared":true,"external_proxy":`+draftProxy+"}", 204)
+	view := decodeResult[exitServerView](t, f.call(t, "GET", second, "", 200))
+	if view.Link == nil || view.Link.Status != "detached" || !view.Link.External.HasPassword {
+		t.Fatal(view)
+	}
+	f.call(t, "POST", "inbounds", `{"server_id":2,"protocol":"vless_reality","options":{"server_name":"example.org"},"route_policy":{"default":"media"}}`, 201)
+	f.call(t, "PUT", first, withProxy(strings.Replace(draftProxy, "8443", "443", 1)), 204)
+	view = decodeResult[exitServerView](t, f.call(t, "GET", second, "", 200))
+	if view.Link.External.Port != 443 || view.Link.Status == "detached" {
+		t.Fatal(view)
+	}
+	f.call(t, "DELETE", first, "", 409)
+	f.call(t, "DELETE", "inbounds/1", "", 204)
+	f.call(t, "DELETE", second, "", 204)
+	view = decodeResult[exitServerView](t, f.call(t, "GET", first, "", 200))
+	if view.Link != nil || len(view.Shared) != 0 {
+		t.Fatal(view)
+	}
+}
+
 func TestRemoteExternalExitTestAndSwitch(t *testing.T) {
 	ctx := t.Context()
 	f, master, _ := newServerPanelTest(t)
