@@ -1667,14 +1667,15 @@ T8.2–T8.4 已有：生成加入命令、有效令牌与撤销、状态/版本/
 
 规格见 SPEC 第 26 节。这是重构：删除服务器默认出站、命名出站、共享出站和继承策略的全部代码，也删除本分支上一版未发布的“全局出站”模型。改为入站直接选择服务器或代理作为出口，故障策略在入站上。不保留运行时兼容分支。
 
-- [ ] 重写迁移 `0023`：建 `proxies`；`exit_links` 改为 `(entry, server|proxy)` 实例；旧出站转换为目标或代理（合并、重名）；展开继承策略并推导入站故障策略；流量历史改为目标字符串；节点离线镜像转换；删除 `shared_outbounds`。原有链路的 ID、端口、密钥和订阅不变。
-- [ ] `internal/exitlink` 围绕 `Target`、`Proxy`、`Instance`、`RoutePolicy` 重写；统一服务负责代理和实例调和与“目标不可用”判定，入站保存、代理保存、服务器移除和服务器状态变化都经它处理。
-- [ ] 目标不可用时保留引用和配置，按入站 `failure` 阻断或直连，告警去重与恢复。
-- [ ] 代理经由服务器的两跳（`detour`），探测覆盖完整两跳。
-- [ ] 节点协议 7：`exit.targets`、`routes` 带 `failure`、`exit.probes` 按目标；删除协议 3–6 的出口协商；低版本节点保留最后生效的配置。
-- [ ] API：`/proxies`、`/proxies/test`、`/exit-targets`；`/servers/{id}/exit` 只读；删除 `/outbounds`。同步更新 API.md。
-- [ ] 前端：「代理」页（替换「出站」页）；入站「出口」区块（分组目标选择、范围、故障策略、折叠的高级规则）；服务器「出口」标签只读。同步更新 FRONTEND.md 和 i18n。
-- [ ] 测试按新模型重写，覆盖 SPEC 第 26 节「重构要求」列出的场景。`make test`、`make build` 通过。
+- [x] 重写迁移 `0023`：建 `proxies`；`exit_links` 改为 `(entry, server|proxy)` 实例；旧出站转换为目标或代理（合并、重名）；展开继承策略并推导入站故障策略；流量历史改为目标字符串；节点离线镜像转换；删除 `shared_outbounds`。原有链路的 ID、端口、密钥和订阅不变。
+- [x] `internal/exitlink` 围绕 `Target`、`Proxy`、`Instance`、`RoutePolicy` 重写；统一服务负责代理和实例调和与“目标不可用”判定，入站保存、代理保存、服务器移除和服务器状态变化都经它处理。
+- [x] 目标不可用时保留引用和配置，按入站 `failure` 阻断或直连，告警去重与恢复。
+- [x] 代理经由服务器的两跳（`detour`），探测覆盖完整两跳。
+- [x] 节点协议 7：`exit.targets`、`routes` 带 `failure`、`exit.probes` 按目标；删除协议 3–6 的出口协商；低版本节点保留最后生效的配置。
+- [x] API：`/proxies`、`/proxies/test`、`/exit-targets`；`/servers/{id}/exit` 只读；删除 `/outbounds`。同步更新 API.md。
+- [x] 前端：「代理」页（替换「出站」页）；入站「出口」区块（分组目标选择、范围、故障策略、折叠的高级规则）；服务器「出口」标签只读。同步更新 FRONTEND.md 和 i18n。
+- [x] 测试按新模型重写，覆盖 SPEC 第 26 节「重构要求」列出的场景。`make build` 通过。
+- [x] 在允许监听回环端口的环境通过完整 `make test`，含两跳 TCP/UDP 实测。
 
 ## M7 后续增强（MVP 之后，按需排期）
 
