@@ -100,35 +100,3 @@ func TestProxyObservesIPThroughEachProtocol(t *testing.T) {
 		})
 	}
 }
-
-func TestProxyCommandIsScopedAndExpiresWithRequest(t *testing.T) {
-	m := NewMaster(nil, nil, nil)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	p := exitlink.ProxyEndpoint{Type: "http", Host: "proxy.example.org", Port: 8080}
-	received := make(chan netip.Addr, 1)
-	go func() { ip, _ := m.TestNodeOutbound(ctx, 3, &p, nil); received <- ip }()
-	var cmd *ProxyTestCommand
-	for cmd == nil && ctx.Err() == nil {
-		cmd = m.proxyCommand(3)
-		if cmd == nil {
-			time.Sleep(time.Millisecond)
-		}
-	}
-	if cmd == nil || *cmd.Proxy != p || m.proxyCommand(4) != nil {
-		t.Fatal("proxy sent to wrong entry")
-	}
-	if _, err := m.TestNodeOutbound(ctx, 3, &p, nil); !errors.Is(err, ErrProxyBusy) {
-		t.Fatal("concurrent request was not rejected")
-	}
-	m.FinishProxyTest(authenticated{id: 4}, ProxyTestResult{ID: cmd.ID, IP: "8.8.8.8"})
-	m.FinishProxyTest(authenticated{id: 3}, ProxyTestResult{ID: "obsolete", IP: "8.8.8.8"})
-	m.FinishProxyTest(authenticated{id: 3}, ProxyTestResult{ID: cmd.ID, IP: "9.9.9.9"})
-	if ip := <-received; ip.String() != "9.9.9.9" || m.proxyCommand(3) != nil {
-		t.Fatal("test result or cleanup was incorrect")
-	}
-	cancel()
-	if _, err := m.TestNodeOutbound(ctx, 3, &p, nil); !errors.Is(err, context.Canceled) || m.proxyCommand(3) != nil {
-		t.Fatal("canceled request retained proxy credentials")
-	}
-}

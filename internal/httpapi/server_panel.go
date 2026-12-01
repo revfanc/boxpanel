@@ -18,9 +18,6 @@ import (
 func (a *api) registerServerPanel(register func(string, string, http.HandlerFunc, bool)) {
 	register("GET", "/api/v1/overview", a.panelOverview, true)
 	register("GET", "/api/v1/servers/{id}", a.serverGet, true)
-	register("GET", "/api/v1/servers/{id}/exit", a.serverExit, true)
-	register("PUT", "/api/v1/servers/{id}/exit", goneServerExit, true)
-	register("DELETE", "/api/v1/servers/{id}/exit", goneServerExit, true)
 	register("GET", "/api/v1/exit-targets", a.exitTargets, true)
 	register("GET", "/api/v1/proxies", a.listProxies, true)
 	register("POST", "/api/v1/proxies", a.saveProxy, true)

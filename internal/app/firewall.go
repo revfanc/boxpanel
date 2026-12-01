@@ -91,7 +91,7 @@ func RetirePanelPorts(ctx context.Context, conn *sql.DB, active int, fw interfac
 	for _, port := range ports {
 		var shared bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbounds WHERE server_id=(SELECT id FROM servers WHERE is_local=1) AND enabled=1 AND port=?)
- OR EXISTS(SELECT 1 FROM managed_ports WHERE exit_id=(SELECT id FROM servers WHERE is_local=1) AND port=?)`, port, port).Scan(&shared); err != nil {
+ OR EXISTS(SELECT 1 FROM exit_links WHERE exit_id=(SELECT id FROM servers WHERE is_local=1) AND port=?)`, port, port).Scan(&shared); err != nil {
 			return err
 		}
 		if index := slices.Index(recorded, port); index >= 0 && !shared && port != 80 {

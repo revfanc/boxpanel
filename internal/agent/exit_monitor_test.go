@@ -93,7 +93,7 @@ func TestPublicIPReconciliationIgnoresLocalCoreLiveness(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
- INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'entry','','8.8.8.8',7,'online');
+ INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'entry','','8.8.8.8',8,'online');
  INSERT INTO exit_links(entry_id,exit_id,port,password,checked_at,available) VALUES(2,1,20000,?,123,1)`, key)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestLinkFamilySwitchWaitsForAllConnectedPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9',public_ip='2606:4700::1' WHERE id=1;
-		INSERT INTO servers(id,name,public_host,exit_address,public_ip,protocol,status) VALUES(2,'exit','','8.8.8.8','2606:4700::2',7,'online'),(3,'peer','','8.8.4.4','',7,'online'),(4,'independent','','1.1.1.1','1.0.0.1',7,'online');
+		INSERT INTO servers(id,name,public_host,exit_address,public_ip,protocol,status) VALUES(2,'exit','','8.8.8.8','2606:4700::2',8,'online'),(3,'peer','','8.8.4.4','',8,'online'),(4,'independent','','1.1.1.1','1.0.0.1',8,'online');
 		INSERT INTO exit_links(entry_id,exit_id,port,password)
 		VALUES (1,2,20000,?),(3,2,20001,?)`, key, key)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'exit','8.8.8.8','8.8.8.8',7,'online');
+	if _, err := conn.Exec(`INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'exit','8.8.8.8','8.8.8.8',8,'online');
 		UPDATE servers SET exit_address='9.9.9.9' WHERE id=1;
 		INSERT INTO exit_links(id,entry_id,exit_id,port,password) VALUES (1,1,2,20000,?)`, key); err != nil {
 		t.Fatal(err)

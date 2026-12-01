@@ -1,7 +1,7 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 import { api, APIError } from '@/lib/api'
 import { queryKeys } from '@/lib/query'
-import type { Inbound, PanelOverview, Server, ServerExit, SavedProxy, ExitTargets, ServerStatus, ServerTraffic, User, RulesSettings, SystemCheck } from '@/types/api'
+import type { Inbound, PanelOverview, Server, SavedProxy, ExitTargets, ServerStatus, ServerTraffic, User, RulesSettings, SystemCheck } from '@/types/api'
 
 export const serversQuery = queryOptions({ queryKey: queryKeys.servers, queryFn: ({ signal }) => api<Server[]>('/servers', { signal }) })
 export const serverQuery = (id: number) => queryOptions({ queryKey: [...queryKeys.servers, id], queryFn: ({ signal }) => api<Server>(`/servers/${id}`, { signal }), refetchInterval: 15_000 })
@@ -18,9 +18,6 @@ export const proxiesQuery = queryOptions({
 export const exitTargetsQuery = (id?: number) => queryOptions({
   queryKey: ['exit-targets', id], enabled: !!id,
   queryFn: ({ signal }) => api<ExitTargets>(`/exit-targets?server_id=${id}`, { signal }), refetchInterval: 10_000,
-})
-export const serverExitQuery = (id: number) => queryOptions({
-  queryKey: [...queryKeys.servers, id, 'exit'], queryFn: ({signal}) => api<ServerExit>(`/servers/${id}/exit`, {signal}), refetchInterval: 10_000,
 })
 export const overviewQuery = queryOptions({
   queryKey: queryKeys.overview, queryFn: ({ signal }) => api<PanelOverview>('/overview', { signal }), refetchInterval: 15_000,

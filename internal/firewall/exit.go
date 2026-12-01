@@ -160,7 +160,7 @@ func exitBatch(raw []byte, ports []ExitPort, finalize bool) (string, error) {
 		for _, p := range ports {
 			mark := fwmark.ForwardPort(p.Port)
 			up, down := exitUp, exitDown
-			if p.LinkID > 0 && p.LinkID < exitlink.TestListenerBase {
+			if p.LinkID > 0 {
 				suffix := "_" + strconv.FormatInt(p.LinkID, 10)
 				up += suffix
 				down += suffix

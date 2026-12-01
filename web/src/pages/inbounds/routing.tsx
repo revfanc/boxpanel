@@ -45,7 +45,10 @@ export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
   const [creating, setCreating] = useState(false)
   const id = useId()
   const group = (items: TargetChoice[], name: string) => items.map(item => ({
-    value: item.target, label: item.name + (item.reason ? ' · ' + ex.reasons[item.reason] : item.status ? ' · ' + ex.states[item.status] : ''),
+    value: item.target,
+    label: [item.name, item.reason ? ex.reasons[item.reason] : item.status && ex.states[item.status],
+      item.inbound_count !== undefined && item.unhealthy !== undefined && ex.proxyHealth(item.inbound_count, item.unhealthy),
+    ].filter(Boolean).join(' · '),
     group: name, disabled: !!item.reason,
   }))
   const options = [{ value: 'direct', label: ex.directTarget }, ...group(query.data?.servers ?? [], ex.servers),
@@ -73,7 +76,7 @@ export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
   return <fieldset className="space-y-4 rounded-lg border p-4">
     <legend>{ex.routing}</legend>
     {query.isError && <ErrorNotice error={query.error} retry={() => { void query.refetch() }} />}
-    {unavailable.map(item => <p key={item.target} className="text-sm">{item.name} · {item.via_unavailable ? ex.viaInvalid + ' · ' + ex.reasons[item.reason!] : ex.reasons[item.reason!]}</p>)}
+    {unavailable.map(item => <p key={item.target} className="text-sm">{item.name} · {ex.reasons[item.reason!]}</p>)}
     {simple && !advanced && <>
       <Label htmlFor={id}>{ex.target}</Label>
       <ChoiceSelect id={id} value={String(selected)} options={[...choices(selected), { value: 'new', label: ex.add }]}
@@ -88,7 +91,7 @@ export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
       {singleRule && <MatchFields value={singleRule.match}
         change={match => onChange({ ...value, default: 'direct', rules: [{ match, target: selected }] })} />}
     </>}
-    {creating && <ProxyEditor serverID={serverID}
+    {creating && <ProxyEditor
       done={n => { select(`p:${n}`); setCreating(false) }} cancel={() => setCreating(false)} />}
     <Label htmlFor={id + 'failure'}>{ex.failure}</Label>
     <ChoiceSelect id={id + 'failure'} value={value.failure}

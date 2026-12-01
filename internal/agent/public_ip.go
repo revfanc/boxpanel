@@ -34,7 +34,7 @@ func (m ExitMonitor) ReconcilePublicIPs(ctx context.Context) error {
 			WITH RECURSIVE peers(id) AS (
 				SELECT s.id UNION
 				SELECT CASE WHEN l.entry_id=p.id THEN l.exit_id ELSE l.entry_id END
-				FROM peers p JOIN managed_peers l ON l.exit_id IS NOT NULL AND p.id IN (l.entry_id,l.exit_id)
+				FROM peers p JOIN exit_links l ON l.exit_id IS NOT NULL AND p.id IN (l.entry_id,l.exit_id)
 			)
 			SELECT 1 FROM peers JOIN servers peer ON peer.id=peers.id
 			WHERE peer.status<>'removed' AND (instr(coalesce(nullif(peer.public_ip,''),peer.exit_address),':')>0)

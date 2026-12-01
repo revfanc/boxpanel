@@ -100,6 +100,16 @@ func migrate(ctx context.Context, pool *sql.DB, source fs.FS) error {
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close database migration history: %w", err)
 	}
+	// Both releases use version 23. Only v0.9.0 ties proxy definitions to servers.
+	if current == 23 {
+		var old bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('proxies') WHERE "table"='servers')`).Scan(&old); err != nil {
+			return fmt.Errorf("inspect proxy schema: %w", err)
+		}
+		if old {
+			return fmt.Errorf("此数据库来自 v0.9.0，出口结构已变更，请备份后重装")
+		}
+	}
 	for i := current; i < len(scripts); i++ {
 		if err := applyMigration(ctx, tx, names[i], scripts[i]); err != nil {
 			return fmt.Errorf("apply database migration %q (restore a backup or repair the migration before retrying): %w", names[i], err)
@@ -149,8 +159,6 @@ func prepareTableRebuild(ctx context.Context, conn *sql.Conn) (func(), error) {
 func applyMigration(ctx context.Context, tx *sql.Tx, name, script string) error {
 	var tables string
 	switch name {
-	case "migrations/0023_exit_targets.sql":
-		return migrateExitTargets(ctx, tx, script)
 	case serversMigration:
 		tables = "('inbounds','server_traffic_samples','alert_events')"
 	case agentsMigration:

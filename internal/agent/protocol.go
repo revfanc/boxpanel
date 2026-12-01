@@ -140,12 +140,11 @@ type InboundKeys struct {
 }
 
 type HeartbeatReply struct {
-	ProxyTest         *ProxyTestCommand `json:"proxy_test,omitempty"`
-	ReportPublicIP    bool              `json:"report_public_ip,omitempty"`
-	DesiredGeneration int64             `json:"desired_generation"`
-	Protocol          int               `json:"protocol"`
-	Version           string            `json:"version"`
-	Interface         string            `json:"interface"`
+	ReportPublicIP    bool   `json:"report_public_ip,omitempty"`
+	DesiredGeneration int64  `json:"desired_generation"`
+	Protocol          int    `json:"protocol"`
+	Version           string `json:"version"`
+	Interface         string `json:"interface"`
 	// AutoUpgrade asks the node to follow Version when it is a newer release.
 	// Older nodes ignore the field, so the protocol version is unchanged.
 	AutoUpgrade         bool        `json:"auto_upgrade,omitempty"`

@@ -93,3 +93,18 @@ it('filters inbounds from the URL, updates it on selection and follows browser h
   expect(filter).toHaveTextContent('Pending')
   expect(screen.getByText(t.inbounds.serverEmpty)).toBeVisible()
 })
+
+it('shows the affected target and its reason alongside an independent rule target', async () => {
+  mockAPI({
+    '/inbounds': () => Response.json([{ ...inbound, route_policy: {
+      default: 's:2', failure: 'block', rules: [{ match: { presets: ['ai'] }, target: 'p:3' }],
+    } }]),
+    '/exit-targets?server_id=1': () => Response.json({ direct: 'direct',
+      servers: [{ target: 's:2', name: 'Edge', reason: 'removed' }],
+      proxies: [{ target: 'p:3', name: 'Media', status: 'available' }],
+    }),
+  })
+  mountPage(<InboundsPage />)
+  expect(await screen.findByText('Edge · ' + t.exitServers.reasons.removed)).toBeVisible()
+  expect(screen.getByText('Media · ' + t.exitServers.states.available)).toBeVisible()
+})

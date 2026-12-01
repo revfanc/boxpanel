@@ -85,7 +85,6 @@ type handshakeConfig struct {
 }
 
 type outboundConfig struct {
-	Detour         string     `json:"detour,omitempty"`
 	Username       string     `json:"username,omitempty"`
 	Version        string     `json:"version,omitempty"`
 	TLS            *tlsConfig `json:"tls,omitempty"`

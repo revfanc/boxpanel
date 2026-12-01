@@ -49,48 +49,19 @@
       "tag": "direct"
     },
     {
-      "type": "shadowsocks",
-      "tag": "bp-exit-probe-s:32-1",
-      "server": "198.51.100.2",
-      "server_port": 20000,
-      "method": "2022-blake3-aes-256-gcm",
-      "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
-      "connect_timeout": "4s"
-    },
-    {
-      "detour": "bp-exit-probe-s:32-1",
       "username": "fixture",
       "version": "5",
       "type": "socks",
       "tag": "bp-exit-probe-p:71-3",
       "server": "proxy.example.org",
       "server_port": 8080,
-      "password": "fixture-proxy-pass"
+      "password": "fixture-proxy-pass",
+      "connect_timeout": "4s"
     },
     {
       "routing_mark": 3070230529,
       "type": "direct",
       "tag": "direct-u1"
-    },
-    {
-      "routing_mark": 3070230529,
-      "type": "shadowsocks",
-      "tag": "bp-route-p:71-u1-via-s:32",
-      "server": "198.51.100.2",
-      "server_port": 20000,
-      "method": "2022-blake3-aes-256-gcm",
-      "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
-      "connect_timeout": "4s"
-    },
-    {
-      "detour": "bp-route-p:71-u1-via-s:32",
-      "username": "fixture",
-      "version": "5",
-      "type": "socks",
-      "tag": "bp-route-p:71-u1",
-      "server": "proxy.example.org",
-      "server_port": 8080,
-      "password": "fixture-proxy-pass"
     }
   ],
   "route": {
@@ -110,8 +81,7 @@
         ]
       },
       {
-        "outbound": "bp-route-p:71-u1",
-        "action": "route",
+        "action": "reject",
         "type": "logical",
         "mode": "and",
         "rules": [

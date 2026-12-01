@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
@@ -28,43 +29,19 @@ func (e *Error) Error() string            { return e.Code + ": " + e.Hint }
 func invalid(hint string) error           { return &Error{Status: 400, Code: "invalid_argument", Hint: hint} }
 func unavailable(code, hint string) error { return &Error{Status: 422, Code: code, Hint: hint} }
 
-type reader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-type scanner interface{ Scan(...any) error }
-
-const definitionColumns = "id,name,coalesce(via_server_id,0),proxy"
-
-func scan(row scanner) (exitlink.Proxy, error) {
+func getProxy(ctx context.Context, tx *sql.Tx, id int64) (exitlink.Proxy, error) {
 	var d exitlink.Proxy
 	var raw string
-	if err := row.Scan(&d.ID, &d.Name, &d.ViaServerID, &raw); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT id,name,proxy FROM proxies WHERE id=?", id).Scan(&d.ID, &d.Name, &raw); err != nil {
 		return d, err
 	}
-	err := json.Unmarshal([]byte(raw), &d.External)
-	return d, err
-}
-func Get(ctx context.Context, q reader, id int64) (exitlink.Proxy, error) {
-	return scan(q.QueryRowContext(ctx, "SELECT "+definitionColumns+" FROM proxies WHERE id=?", id))
-}
-func List(ctx context.Context, tx *sql.Tx) ([]exitlink.Proxy, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT "+definitionColumns+" FROM proxies ORDER BY name,id")
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal([]byte(raw), &d.External); err != nil {
+		return d, fmt.Errorf("decode saved proxy: %w", err)
 	}
-	defer rows.Close()
-	var result []exitlink.Proxy
-	for rows.Next() {
-		d, err := scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, d)
-	}
-	return result, rows.Err()
+	return d, nil
 }
-func ids(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
+func referencingInbounds(ctx context.Context, tx *sql.Tx, target exitlink.Target) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT inbound_id FROM inbound_exit_targets WHERE target=? ORDER BY inbound_id", target)
 	if err != nil {
 		return nil, err
 	}
@@ -80,36 +57,25 @@ func ids(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, e
 	return vs, rows.Err()
 }
 
-const referencedBy = "(json_extract(route_policy,'$.default')=? OR EXISTS(SELECT 1 FROM json_each(route_policy,'$.rules') WHERE json_extract(value,'$.target')=?))"
-
-func Validate(ctx context.Context, tx *sql.Tx, d exitlink.Proxy) error {
-	if d.External == nil || d.External.Validate() != nil {
+func Validate(d exitlink.Proxy) error {
+	if d.External.Validate() != nil {
 		return invalid("请检查代理协议、主机、端口及认证信息。")
-	}
-	if d.ViaServerID != 0 {
-		var ok bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM servers WHERE id=? AND (status<>'removed' OR id=(SELECT via_server_id FROM proxies WHERE id=?)))", d.ViaServerID, d.ID).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			return invalid("经由服务器已失效，请重新选择服务器。")
-		}
 	}
 	return nil
 }
-func (s Service) Save(ctx context.Context, tx *sql.Tx, d exitlink.Proxy) (int64, error) {
+func Save(ctx context.Context, tx *sql.Tx, d exitlink.Proxy) (int64, error) {
 	var prev exitlink.Proxy
 	if d.ID != 0 {
 		var err error
-		prev, err = Get(ctx, tx, d.ID)
+		prev, err = getProxy(ctx, tx, d.ID)
 		if err != nil {
 			return 0, err
 		}
 	}
-	if !exitlink.ValidProxyName(d.Name) && (d.ID == 0 || prev.Name != d.Name) {
+	if !exitlink.ValidProxyName(d.Name) {
 		return 0, invalid("请填写 1–64 字节的唯一代理名称，仅使用字母、数字、空格、下划线或短横线。")
 	}
-	if err := Validate(ctx, tx, d); err != nil {
+	if err := Validate(d); err != nil {
 		return 0, err
 	}
 	var count, collision int
@@ -124,36 +90,25 @@ func (s Service) Save(ctx context.Context, tx *sql.Tx, d exitlink.Proxy) (int64,
 		return 0, err
 	}
 	if d.ID == 0 {
-		err = tx.QueryRowContext(ctx, "INSERT INTO proxies(name,proxy,via_server_id) VALUES(?,?,nullif(?,0)) RETURNING id", d.Name, string(raw), d.ViaServerID).Scan(&d.ID)
+		err = tx.QueryRowContext(ctx, "INSERT INTO proxies(name,proxy) VALUES(?,?) RETURNING id", d.Name, string(raw)).Scan(&d.ID)
 		return d.ID, err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE proxies SET name=?,proxy=?,via_server_id=nullif(?,0) WHERE id=?", d.Name, string(raw), d.ViaServerID, d.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE proxies SET name=?,proxy=? WHERE id=?", d.Name, string(raw), d.ID); err != nil {
 		return 0, err
 	}
-	if *prev.External == *d.External && prev.ViaServerID == d.ViaServerID {
+	if prev.External == d.External {
 		return d.ID, nil
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE exit_links SET revision=revision+1,checked_at=0,available=NULL,policy_down=0,incident_at=0,exit_ip='' WHERE proxy_id=? AND unavailable=(SELECT reason FROM exit_instance_state WHERE id=exit_links.id)", d.ID)
-	if err != nil {
-		return 0, err
-	}
-	entries, err := ids(ctx, tx, "SELECT entry_id FROM exit_links WHERE proxy_id=?", d.ID)
-	if err != nil {
-		return 0, err
-	}
-	for _, entry := range entries {
-		if err := s.Reconcile(ctx, tx, entry); err != nil {
-			return 0, err
-		}
-	}
-	return d.ID, nil
+	_, err = tx.ExecContext(ctx, "UPDATE exit_links SET revision=revision+1,checked_at=0,available=NULL,policy_down=0,incident_at=0,exit_ip='' WHERE proxy_id=?", d.ID)
+	return d.ID, err
 }
+
 func Delete(ctx context.Context, tx *sql.Tx, id int64) error {
-	if _, err := Get(ctx, tx, id); err != nil {
+	if _, err := getProxy(ctx, tx, id); err != nil {
 		return err
 	}
 	t := exitlink.ProxyTarget(id)
-	refs, err := ids(ctx, tx, "SELECT id FROM inbounds WHERE "+referencedBy+" ORDER BY id", t, t)
+	refs, err := referencingInbounds(ctx, tx, t)
 	if err != nil {
 		return err
 	}
@@ -200,7 +155,7 @@ func ValidateSelection(ctx context.Context, tx *sql.Tx, entry int64, moved bool,
 		var reason string
 		err = tx.QueryRowContext(ctx, "SELECT reason FROM exit_choices WHERE entry_id=? AND target=?", entry, t).Scan(&reason)
 		if errors.Is(err, sql.ErrNoRows) || reason == "removed" && !old[t] {
-			return invalid("目标已移除，请重新选择出口或经由服务器。")
+			return invalid("目标已移除，请重新选择出口。")
 		}
 		if err != nil {
 			return err
@@ -208,8 +163,6 @@ func ValidateSelection(ctx context.Context, tx *sql.Tx, entry int64, moved bool,
 		switch reason {
 		case "self":
 			return invalid("该入站所在服务器就是此出口，请选择直连。")
-		case "via_self":
-			return invalid("经由服务器就是本机，请去掉经由。")
 		case "upgrade_required":
 			return unavailable("exit_upgrade_required", "请等待出口节点升级。")
 		}
@@ -222,9 +175,7 @@ func ValidateSelection(ctx context.Context, tx *sql.Tx, entry int64, moved bool,
 	return nil
 }
 func (s Service) Reconcile(ctx context.Context, tx *sql.Tx, entry int64) error {
-	const wanted = `WITH routes(p) AS(SELECT route_policy FROM inbounds WHERE server_id=?), selected(t) AS
- (SELECT json_extract(p,'$.default') FROM routes UNION SELECT json_extract(value,'$.target') FROM routes,json_each(p,'$.rules')),
- needed(t) AS(SELECT t FROM selected WHERE t IS NOT NULL AND t<>'direct' UNION SELECT 's:'||via_server_id FROM proxies WHERE via_server_id IS NOT NULL AND 'p:'||id IN selected) `
+	const wanted = `WITH needed(t) AS (SELECT DISTINCT target FROM inbound_exit_targets WHERE server_id=? AND target<>'direct') `
 	rows, err := tx.QueryContext(ctx, wanted+"SELECT t FROM needed ORDER BY t", entry)
 	if err != nil {
 		return err
@@ -283,94 +234,70 @@ func (s Service) ensure(ctx context.Context, tx *sql.Tx, entry int64, t exitlink
 	if err := tx.QueryRowContext(ctx, "SELECT exit_address,is_local OR protocol>=?,EXISTS(SELECT 1 FROM exit_links WHERE entry_id=? AND target=?) FROM servers WHERE id=?", exitlink.ExitTargetProtocol, entry, t, entry).Scan(&source, &supported, &exists); err != nil {
 		return err
 	}
-	var server, proxy any
-	var port int
-	var password string
-	if t.Server() {
-		server = t.ID()
-		if entry == t.ID() {
-			return invalid("该入站所在服务器就是此出口，请选择直连。")
-		}
-	} else {
-		d, err := Get(ctx, tx, t.ID())
-		if errors.Is(err, sql.ErrNoRows) {
-			return invalid("代理已删除，请刷新并重新选择。")
-		}
-		if err != nil {
-			return err
-		}
-		if d.ViaServerID == entry {
-			return invalid("经由服务器就是本机，请去掉经由。")
-		}
-		proxy = t.ID()
-	}
 	if exists {
 		return nil
 	}
 	if !supported {
 		return unavailable("exit_upgrade_required", "等待节点升级。请升级入口并等待下一次心跳。")
 	}
+	var server, proxy any
+	var port int
+	var password string
 	if t.Server() {
-		hop, err := s.managedEndpoint(ctx, tx, entry, t.ID(), source)
+		server = t.ID()
+		if t.ID() == entry {
+			return invalid("该入站所在服务器就是此出口，请选择直连。")
+		}
+		var err error
+		port, err = s.managedPort(ctx, tx, t.ID(), source)
 		if err != nil {
 			return err
 		}
-		port, password = hop.Port, hop.Password
+		password, err = exitlink.NewPassword()
+		if err != nil {
+			return err
+		}
+	} else {
+		proxy = t.ID()
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO exit_links(entry_id,exit_id,proxy_id,port,password,revision)
  VALUES(?,?,?,?,?,1+coalesce((SELECT revision FROM target_revisions WHERE entry_id=? AND target=?),0))`, entry, server, proxy, port, password, entry, t)
 	return err
 }
-func (s Service) managedEndpoint(ctx context.Context, tx *sql.Tx, entry, target int64, source string) (exitlink.Instance, error) {
-	endpoint := exitlink.Instance{Revision: exitlink.Revision{Target: exitlink.ServerTarget(target), Version: 1}, Kind: "server"}
-	if target == entry {
-		return endpoint, invalid("该入站所在服务器就是此出口，请选择直连。")
-	}
+func (s Service) managedPort(ctx context.Context, tx *sql.Tx, target int64, source string) (int, error) {
 	var err error
 	var local, capable bool
 	var sampleAt int64
 	var address, bitmap string
 	if err := tx.QueryRowContext(ctx, `SELECT is_local,is_local OR protocol>=?,exit_address,coalesce(exit_ports,''),exit_ports_at FROM servers WHERE id=? AND status<>'removed'`, exitlink.ExitTargetProtocol, target).Scan(&local, &capable, &address, &bitmap, &sampleAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return endpoint, unavailable("exit_ports_pending", "目标已移除，无法分配新链路。请先更换出口或经由服务器。")
+			return 0, unavailable("exit_ports_pending", "目标已移除，无法分配新链路。请先更换出口。")
 		}
-		return endpoint, err
+		return 0, err
 	}
 	if !capable {
-		return endpoint, unavailable("exit_upgrade_required", "等待节点升级。请升级托管出口并等待心跳。")
+		return 0, unavailable("exit_upgrade_required", "等待节点升级。请升级托管出口并等待心跳。")
 	}
 
 	src, e1 := netip.ParseAddr(source)
 	dst, e2 := netip.ParseAddr(address)
 	if e1 != nil || e2 != nil || src.Is4() != dst.Is4() || !exitlink.ValidPublicIP(src) || !exitlink.ValidPublicIP(dst) {
-		return endpoint, unavailable("exit_address_required", "请等待两端上报同一地址族的公网 IP 后重试。")
+		return 0, unavailable("exit_address_required", "请等待两端上报同一地址族的公网 IP 后重试。")
 	}
 	var ports []int
 	if !local {
 		if bitmap == "" || sampleAt < time.Now().Add(-2*time.Minute).Unix() {
-			return endpoint, unavailable("exit_ports_pending", "请等待出口节点上报端口快照后重试。")
+			return 0, unavailable("exit_ports_pending", "请等待出口节点上报端口快照后重试。")
 		}
 		ports, err = exitlink.DecodePorts(bitmap)
 		if err != nil {
-			return endpoint, err
+			return 0, err
 		}
 	}
-	endpoint.Port, err = s.AllocatePort(ctx, tx, target, local, ports)
-	if err != nil {
-		return endpoint, err
-	}
-	endpoint.Password, err = exitlink.NewPassword()
-	if err != nil {
-		return endpoint, err
-	}
-	endpoint.Address = address
-	return endpoint, nil
+	return s.AllocatePort(ctx, tx, target, local, ports)
 }
 
 func RemoveServer(ctx context.Context, tx *sql.Tx, server int64) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM proxy_tests WHERE entry_id=? OR exit_id=?", server, server); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM exit_links WHERE entry_id=?", server); err != nil {
 		return err
 	}
@@ -425,18 +352,12 @@ func ReconcileState(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 func ReusePassword(ctx context.Context, tx *sql.Tx, d *exitlink.Proxy, reuse bool) error {
-	if d.External == nil {
-		if reuse {
-			return invalid("请先选择已保存的外部代理。")
-		}
-		return nil
-	}
-	p := d.External
+	p := &d.External
 	p.Host = strings.ToLower(strings.TrimSpace(p.Host))
 	if !reuse {
 		return nil
 	}
-	old, err := Get(ctx, tx, d.ID)
+	old, err := getProxy(ctx, tx, d.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return invalid("请先填写密码，或选择已保存的代理。")
 	}
@@ -444,7 +365,7 @@ func ReusePassword(ctx context.Context, tx *sql.Tx, d *exitlink.Proxy, reuse boo
 		return err
 	}
 	o := old.External
-	if o == nil || o.Password == "" || p.Password != "" || p.Type != o.Type || p.Host != o.Host || p.Port != o.Port || p.Username != o.Username {
+	if o.Password == "" || p.Password != "" || p.Type != o.Type || p.Host != o.Host || p.Port != o.Port || p.Username != o.Username {
 		return invalid("代理地址、协议或账号已变更，请重新输入密码。")
 	}
 	p.Password = o.Password

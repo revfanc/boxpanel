@@ -648,7 +648,7 @@ Linux root+nft+ip+unshare 在私有 network namespace 做真实双栈 TCP/UDP �
 初始域名快照取自 [MetaCubeX/meta-rules-dat 的规则数据](https://github.com/MetaCubeX/meta-rules-dat/blob/2dde1a519985f7822ed291c498f31e52a4621851/geo/geosite/category-ai-%21cn.list)。语音 IP 快照保留上游 JSON 的 `creationTime`。
 
 [MetaCubeX AI 域名源](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-%21cn.list) · [OpenAI 语音目的地址](https://openai.com/chatgpt-voice.json) · [OpenAI 官方网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
-`ordered_routes`、`managed_route`、`chained_blocked`、`chained_fallback` golden 覆盖规则顺序和标记，用锁定版 `sing-box check` 校验。
+`ordered_routes`、`managed_route`、`probe_down_block`、`probe_down_direct` golden 覆盖规则顺序和标记，用锁定版 `sing-box check` 校验。
 `TestExitLoopback` 为同一域名在入口和出口配置不同的 DNS 答案，在回环网络验证 TCP 和 UDP 使用哪一端的解析结果，并检查私有目标拦截。
 
 ### 流媒体出口规则
@@ -663,7 +663,7 @@ IP 分流使用 RIPE RIS 观察到的 BGP 起源前缀。Netflix 使用 Open Con
 
 选择外部代理时，入口按同一分流规则、用户计量标记和故障策略生成出站。SOCKS5 使用 `type: socks`、`version: "5"`。HTTP 使用 `type: http` 和 CONNECT。HTTPS 另设 `tls.enabled`、`tls.server_name` 并验证代理证书。按配置传入用户名和密码。外部代理只配置出站，无需分配内部监听端口。
 
-HTTP 和 HTTPS 出口只转发 TCP。SOCKS5 的 UDP 取决于上游是否支持 UDP ASSOCIATE。「测试连接」通过代理发起 HTTPS 请求，只验证 TCP、认证及这次请求实际使用的出口 IP。配置生效后的定时探测继续使用内核专用出站。域名由上游代理解析，代理端的目标地址访问控制由提供商管理。
+HTTP 和 HTTPS 出口只转发 TCP。SOCKS5 的 UDP 取决于上游是否支持 UDP ASSOCIATE。「测试连接」由主控本机通过代理发起 HTTPS 请求，只验证 TCP、认证及这次请求实际使用的出口 IP。配置生效后的定时探测继续使用内核专用出站。域名由上游代理解析，代理端的目标地址访问控制由提供商管理。
 
 [sing-box 1.14.4 SOCKS 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/socks.md) · [HTTP 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/http.md)
 
@@ -675,12 +675,12 @@ Linux 为入站、用户、实际出站组合分配持久路由标记（0xb80000
 
 本机 Hysteria2 自签证书在到期前 7 天自动续签，已到期的证书也可在启动时恢复。新证书通过完整配置校验并生效后发布新指纹；失败保留原证书和配置。使用证书固定的客户端需刷新订阅。
 
-### T9.15 出口目标、两跳与故障
+### T9.16 一跳出口目标与故障
 
-协议 7 的 `exit.targets` 包含入口实际使用的 `s:<ID>` 和 `p:<ID>`。名称只用于面板。服务器目标生成 Shadowsocks-2022 出站，代理的 `via` 引用其中一台服务器。代理出站及其探测出站均通过 `detour` 指向该跳。带用户或路由计量的路径将 `routing_mark` 放在实际拨号的经由跳。代理认证只出现在入口。HTTP/HTTPS 只支持 TCP，SOCKS5 的 UDP 取决于上游的 UDP ASSOCIATE 支持。
+协议 8 的 `exit.targets` 只含入口入站所引用的 `s:<ID>` 和 `p:<ID>`。入口直接拨号到目标：服务器生成 Shadowsocks-2022 出站，外部代理生成 SOCKS5 或 HTTP(S) 出站。用户或路由的 `routing_mark` 落在对应的拨号出站。入口为可用目标生成独立探测出站。
 
-`exit.routes` 的默认目标和有序规则共享该入站的 `failure`，缺省为 `block`。标为 `unavailable:true` 的目标没有拨号参数，也不生成探测出站。入口探测单条路径连续失败两次或经由跳探测失败时，匹配流量同样按各自入站策略拒绝或本机直连。回退计量键为 `fallback/<原目标>`。一次探测成功即可恢复该路径。入站策略和可恢复的端口、密钥均保留。
+`exit.routes` 的默认目标和有序规则共享该入站的 `failure`，缺省为 `block`。标为 `unavailable:true` 的目标没有拨号参数，也不生成探测出站。入口探测单条路径连续失败两次时，匹配流量同样按各自入站策略拒绝或本机直连。回退计量键为 `fallback/<原目标>`。一次探测成功即可恢复该路径。入站策略和可恢复的端口、密钥均保留。
 
-出口一侧按内部监听生成独立的直连出站和 Linux socket mark（`0xb9000000 + 监听端口`）。同一连接在 nftables 中同时累计服务器总量和该链路的转发量。旧的服务器总量连续，新增的逐链路计量从升级开始；临时测试监听只计入总量。
+出口一侧按内部监听生成独立的直连出站和 Linux socket mark（`0xb9000000 + 监听端口`）。同一连接在 nftables 中同时累计服务器总量和该链路的转发量。手动测试仅从主控访问外部代理，不经过托管出口监听。
 
 [sing-box 1.14.4 拨号字段](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/shared/dial.md) · [SOCKS 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/socks.md) · [HTTP 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/http.md)

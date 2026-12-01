@@ -2,11 +2,11 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
+	"errors"
+	"net/netip"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/auth"
@@ -17,10 +17,14 @@ import (
 
 func TestProxyLifecycle(t *testing.T) {
 	f := newResources(t, false)
+	if _, err := f.conn.Exec(`INSERT INTO servers(id,name,public_host,status,protocol) VALUES(2,'edge','edge.example','offline',8)`); err != nil {
+		t.Fatal(err)
+	}
 	const draft = `{"name":"office","proxy":{"type":"https","host":"proxy.example.org","port":443,"username":"alice","password":"private-fixture"}}`
 	f.call(t, "POST", "proxies", draft, 201)
 	f.call(t, "POST", "inbounds", `{"protocol":"vless_reality","route_policy":{"default":"p:1","failure":"direct"}}`, 201)
 	f.call(t, "POST", "inbounds", `{"protocol":"vless_reality","route_policy":{"rules":[{"match":{"presets":["ai"]},"target":"p:1"}]}}`, 201)
+	f.call(t, "POST", "inbounds", `{"server_id":2,"protocol":"hysteria2","route_policy":{"default":"p:1","rules":[{"match":{"presets":["ai"]},"target":"p:1"}]}}`, 201)
 	state := func() exitlink.Configuration {
 		c, err := db.ReadLocalExit(t.Context(), f.conn)
 		if err != nil {
@@ -35,11 +39,32 @@ func TestProxyLifecycle(t *testing.T) {
 	if strings.Contains(view, "private-fixture") || !strings.Contains(view, "has_password") {
 		t.Fatal("unsafe proxy view")
 	}
+	if _, err := f.conn.Exec("UPDATE exit_links SET checked_at=unixepoch(),available=1,policy_down=0; UPDATE exit_links SET available=0,policy_down=1 WHERE entry_id=1"); err != nil {
+		t.Fatal(err)
+	}
+	var summary map[string]any
+	if err := json.Unmarshal(f.call(t, "GET", "proxies/1", "", 200).Body.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary["inbound_count"] != float64(3) || summary["unhealthy"] != float64(1) || summary["instances"] != nil {
+		t.Fatal("incorrect proxy summary", summary)
+	}
+	before := state().Targets[0].Version
 	f.call(t, "PUT", "proxies/1", `{"name":"renamed","proxy":{"type":"https","host":"proxy.example.org","port":443,"username":"alice","use_saved_password":true}}`, 200)
-	f.call(t, "PUT", "inbounds/1", `{"route_policy":"inherit"}`, 400)
+	if state().Targets[0].Version != before {
+		t.Fatal("rename invalidated probe")
+	}
+	f.call(t, "PUT", "proxies/1", `{"name":"renamed","proxy":{"type":"socks5","host":"other.test","port":1080}}`, 200)
+	if state().Targets[0].Version != before+1 {
+		t.Fatal("proxy edit did not invalidate probe")
+	}
+	var reset int64
+	if err := f.conn.QueryRow("SELECT count(*) FROM exit_links WHERE proxy_id=1 AND revision=? AND checked_at=0 AND available IS NULL AND policy_down=0", before+1).Scan(&reset); err != nil || reset != 2 {
+		t.Fatal("obsolete probe retained", err)
+	}
 	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":"office"}}`, 400)
 	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":""}}`, 400)
-	if s := f.call(t, "DELETE", "proxies/1", "", 409).Body.String(); !strings.Contains(s, `"inbounds":[1,2]`) || !strings.Contains(s, "proxy_in_use") {
+	if s := f.call(t, "DELETE", "proxies/1", "", 409).Body.String(); !strings.Contains(s, `"inbounds":[1,2,3]`) || !strings.Contains(s, "proxy_in_use") {
 		t.Fatal(s)
 	}
 	f.call(t, "DELETE", "inbounds/1", "", 204)
@@ -50,12 +75,12 @@ func TestProxyLifecycle(t *testing.T) {
 	if len(state().Targets) != 0 {
 		t.Fatal("unused instance retained")
 	}
+	f.call(t, "DELETE", "proxies/1", "", 409)
+	f.call(t, "DELETE", "inbounds/3", "", 204)
 	f.call(t, "DELETE", "proxies/1", "", 204)
-	f.call(t, "PUT", "servers/1/exit", "{}", 410)
-	f.call(t, "DELETE", "servers/1/exit", "", 410)
 }
 
-func TestServerAndDetourAvailability(t *testing.T) {
+func TestManagedTargetAvailability(t *testing.T) {
 	f := newResources(t, false)
 	ctx := t.Context()
 	authService, err := auth.New(f.conn, nil)
@@ -72,10 +97,9 @@ func TestServerAndDetourAvailability(t *testing.T) {
 		}
 	}
 	exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
- INSERT INTO servers(id,name,public_host,status,protocol,exit_address) VALUES(2,'relay','relay.test','offline',7,'8.8.8.8')`)
-	f.call(t, "POST", "proxies", `{"name":"media","via_server_id":2,"proxy":{"type":"socks5","host":"proxy.test","port":1080,"username":"u","password":"private-fixture"}}`, 201)
+ INSERT INTO servers(id,name,public_host,status,protocol,exit_address) VALUES(2,'relay','relay.test','offline',8,'8.8.8.8')`)
 	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","route_policy":{"default":"s:1"}}`, 400)
-	const route = `{"protocol":"hysteria2","route_policy":{"default":"p:1","failure":"direct"}}`
+	const route = `{"protocol":"hysteria2","route_policy":{"default":"s:2","failure":"direct"}}`
 	exec("UPDATE servers SET exit_ports=?,exit_ports_at=unixepoch()-121 WHERE id=2", exitlink.EncodePorts(nil))
 	if got := f.call(t, "POST", "inbounds", route, 422).Body.String(); !strings.Contains(got, "exit_ports_pending") {
 		t.Fatal("expected to wait for a fresh port snapshot on an offline server", got)
@@ -88,38 +112,27 @@ func TestServerAndDetourAvailability(t *testing.T) {
 	f.call(t, "PUT", "inbounds/1", `{"server_id":2}`, 400)
 	exec("UPDATE servers SET applied_generation=desired_generation WHERE id=2")
 	exec("UPDATE exit_links SET available=1,checked_at=unixepoch()")
-	var proxyView struct {
-		Instances []struct{ Status string }
-		Unhealthy int
-		ViaStatus string `json:"via_status"`
-	}
-	if err := json.Unmarshal(f.call(t, "GET", "proxies/1", "", 200).Body.Bytes(), &proxyView); err != nil {
-		t.Fatal(err)
-	}
-	if len(proxyView.Instances) != 1 || proxyView.Instances[0].Status != "available" || proxyView.Unhealthy != 0 || proxyView.ViaStatus != "" {
-		t.Fatal("offline relay overrode the entry's healthy probe in the proxy view", proxyView)
-	}
 	check := func(reason string) exitlink.Instance {
 		t.Helper()
 		var choices int
-		err := f.conn.QueryRow(`SELECT count(*) FROM exit_choices WHERE entry_id=1 AND target IN ('s:2','p:1') AND reason=?`, reason).Scan(&choices)
-		if err != nil || choices != 2 {
-			t.Fatalf("relay and detoured proxy should have selection reason %q: %v", reason, err)
+		err := f.conn.QueryRow(`SELECT count(*) FROM exit_choices WHERE entry_id=1 AND target='s:2' AND reason=?`, reason).Scan(&choices)
+		if err != nil || choices != 1 {
+			t.Fatalf("server should have selection reason %q: %v", reason, err)
 		}
 		down := reason != ""
 		c, err := db.ReadLocalExit(ctx, f.conn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, p := c.Instance("s:2"), c.Instance("p:1")
-		if s == nil || p == nil || s.Unavailable != down || p.Unavailable != down || c.Routes[2].Default != "s:2" || c.Routes[2].Failure != "block" || c.Routes[1].Default != "p:1" || c.Routes[1].Failure != "direct" {
+		s := c.Instance("s:2")
+		if s == nil || len(c.Targets) != 1 || s.Unavailable != down || c.Routes[2].Default != "s:2" || c.Routes[2].Failure != "block" || c.Routes[1].Default != "s:2" || c.Routes[1].Failure != "direct" {
 			t.Fatal("target state or policy diverged")
 		}
-		if down && (s.Password != "" || s.Port != 0 || s.Address != "" || p.External != nil || p.Via != "") {
+		if down && (s.Password != "" || s.Port != 0 || s.Address != "") {
 			t.Fatal("unavailable target exposed dial parameters")
 		}
-		if !down && (p.Via != "s:2" || s.Port != 20001) {
-			t.Fatal("detour or reserved port missing")
+		if !down && s.Port != 20001 {
+			t.Fatal("reserved port missing")
 		}
 		return *s
 	}
@@ -138,7 +151,7 @@ func TestServerAndDetourAvailability(t *testing.T) {
 		}
 	}
 	for i, tc := range []struct{ change, reason string }{
-		{"protocol=6", "upgrade_required"},
+		{"protocol=7", "upgrade_required"},
 		{"exit_address='2606:4700:4700::1111'", "address_required"},
 		{"exit_address=''", "address_required"},
 	} {
@@ -146,65 +159,91 @@ func TestServerAndDetourAvailability(t *testing.T) {
 		reconcile()
 		reconcile()
 		check(tc.reason)
-		events("exit_target_unavailable", 2*(i+1))
-		exec("UPDATE servers SET protocol=7,exit_address='8.8.8.8' WHERE id=2")
+		events("exit_target_unavailable", i+1)
+		exec("UPDATE servers SET protocol=8,exit_address='8.8.8.8' WHERE id=2")
 		reconcile()
 		if got := check(""); got.Password != first.Password || got.Port != first.Port || got.Version <= first.Version {
 			t.Fatal("recovery lost credentials or reused revision")
 		}
-		events("exit_target_recovered", 2*(i+1))
+		events("exit_target_recovered", i+1)
+	}
+	// Retiring the last reference withdraws the listener from the live exit.
+	for _, id := range []string{"1", "2"} {
+		f.call(t, "PUT", "inbounds/"+id, `{"route_policy":{"default":"direct"}}`, 200)
+	}
+	tx, err := f.conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incoming, err := db.ServerExitConfig(ctx, tx, 2)
+	tx.Rollback()
+	if err != nil || len(incoming.Incoming) != 0 {
+		t.Fatal("retired listener retained", err)
+	}
+	exec("UPDATE servers SET exit_ports_at=unixepoch() WHERE id=2")
+	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":"s:2","failure":"direct"}}`, 200)
+	f.call(t, "PUT", "inbounds/2", `{"route_policy":{"default":"s:2"}}`, 200)
+	if next := check(""); next.Password == first.Password || next.Version <= first.Version {
+		t.Fatal("new listener reused obsolete credentials or revision")
 	}
 	f.call(t, "DELETE", "servers/2", "", 204)
 	check("removed")
-	events("exit_target_unavailable", 8)
+	events("exit_target_unavailable", 4)
 	f.call(t, "PUT", "inbounds/2", `{"remark":"keep"}`, 200)
 	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","route_policy":{"default":"s:2"}}`, 400)
 	view := f.call(t, "GET", "exit-targets?server_id=1", "", 200).Body.String()
 	if !strings.Contains(view, `"reason":"removed"`) || strings.Contains(view, "private-fixture") {
 		t.Fatal("unsafe or missing removed choice")
 	}
-	f.call(t, "PUT", "proxies/1", `{"name":"media","proxy":{"type":"socks5","host":"proxy.test","port":1080,"username":"u","use_saved_password":true}}`, 200)
-	c, err := db.ReadLocalExit(ctx, f.conn)
-	if err != nil || c.Instance("p:1").Unavailable || !c.Instance("s:2").Unavailable {
-		t.Fatal("changing detour failed to restore proxy", err)
-	}
-	events("exit_target_recovered", 7)
+	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":"direct"}}`, 200)
+	events("exit_target_recovered", 3)
 	f.call(t, "PUT", "inbounds/2", `{"route_policy":{"default":"direct"}}`, 200)
-	events("exit_target_recovered", 8)
 	reconcile()
-	events("exit_target_recovered", 8)
+	events("exit_target_recovered", 4)
+	c, err := db.ReadLocalExit(ctx, f.conn)
+	if err != nil || len(c.Targets) != 0 {
+		t.Fatal("retired target retained", err)
+	}
 }
 
-func TestDraftManagedListenerExpiresWithoutAnInbound(t *testing.T) {
+func TestDraftProxyTestOnPanel(t *testing.T) {
 	f := newResources(t, false)
-	ctx := t.Context()
-	tx, err := f.conn.BeginTx(ctx, nil)
+	service, err := auth.New(f.conn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
- INSERT INTO servers(id,name,public_host,exit_address,is_local,status,protocol) VALUES(2,'edge','','8.8.8.8',0,'online',7)`)
-	if err != nil {
-		t.Fatal(err)
+	var probes []exitlink.ProxyEndpoint
+	f.h = New(service, Options{DB: f.conn, Applier: f.apply, ProbeProxy: func(_ context.Context, p exitlink.ProxyEndpoint) (netip.Addr, error) {
+		probes = append(probes, p)
+		if p.Password != "fixture-secret" {
+			return netip.Addr{}, errors.New("fixture connection failed")
+		}
+		return netip.MustParseAddr("9.9.9.9"), nil
+	}})
+	const draft = `{"name":"test","proxy":{"type":"https","host":"proxy.example","port":443,"username":"user","password":"fixture-secret"}}`
+	if got := f.call(t, "POST", "proxies/test", draft, 200).Body.String(); !strings.Contains(got, "9.9.9.9") {
+		t.Fatal(got)
 	}
-	svc := exitservice.Service{AllocatePort: func(context.Context, *sql.Tx, int64, bool, []int) (int, error) { return 20007, nil }}
-	lease, err := svc.TestListener(ctx, tx, 2, 1)
-	if err != nil {
-		t.Fatal(err)
+	for _, table := range []string{"proxies", "exit_links"} {
+		var n int
+		if err := f.conn.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
+			t.Fatal("test wrote to "+table, err)
+		}
 	}
-	cfg, err := db.ServerExitConfig(ctx, tx, 1)
-	if err != nil || len(cfg.Targets) != 0 || len(cfg.Incoming) != 1 || cfg.Incoming[0].Source != "8.8.8.8" || cfg.Incoming[0].Password != lease.Hop.Password {
-		t.Fatal("test listener not source restricted", err)
+	f.call(t, "POST", "proxies", draft, 201)
+	const saved = `{"id":1,"proxy":{"type":"https","host":"proxy.example","port":443,"username":"user","use_saved_password":true}}`
+	f.call(t, "POST", "proxies/test", saved, 200)
+	f.call(t, "POST", "proxies/test", strings.Replace(saved, `"id":1`, `"id":1,"server_id":1`, 1), 400)
+	f.call(t, "POST", "proxies/test", strings.Replace(saved, "proxy.example", "other.example", 1), 400)
+	got := f.call(t, "POST", "proxies/test", strings.Replace(draft, "fixture-secret", "wrong", 1), 422).Body.String()
+	if !strings.Contains(got, "proxy_test_failed") || strings.Contains(got, "wrong") || len(probes) != 3 || probes[0] != probes[1] || f.apply.calls != 0 {
+		t.Fatal("unexpected probe result or side effects", got)
 	}
-	if _, err := svc.TestListener(ctx, tx, 2, 1); err == nil {
-		t.Fatal("accepted concurrent test")
-	}
-	if err := exitservice.ExpireTests(ctx, tx, time.Now().Add(4*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err = db.ServerExitConfig(ctx, tx, 1)
-	if err != nil || !cfg.Empty() {
-		t.Fatal("abandoned test retained a listener", err)
+}
+
+func TestRetiredServerExitEndpoint(t *testing.T) {
+	f := newResources(t, false)
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		f.call(t, method, "servers/1/exit", "", 404)
 	}
 }

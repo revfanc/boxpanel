@@ -46,22 +46,6 @@ func addExitInbounds(cfg *config, incoming []exitlink.Inbound, opts Options, tag
 	return forwardRoutes, nil
 }
 
-// detour ignores dial fields on the outer proxy. Put the socket mark on the
-// managed hop that actually opens the connection.
-func appendExitOutbound(cfg *config, exits exitlink.Configuration, exit exitlink.Instance, tag string, mark uint32) {
-	out := exitOutbound(exit, tag, mark)
-	if exit.Via != "" {
-		via := exits.Instance(exit.Via)
-		out.Detour = via.ProbeTag()
-		if mark != 0 {
-			out.Detour = tag + "-via-" + string(via.Target)
-			cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*via, out.Detour, mark))
-		}
-		out.RoutingMark = 0
-		out.ConnectTimeout = ""
-	}
-	cfg.Outbounds = append(cfg.Outbounds, out)
-}
 func exitOutbound(exit exitlink.Instance, tag string, mark uint32) outboundConfig {
 	if proxy := exit.External; proxy != nil {
 		out := outboundConfig{Type: "http", Tag: tag, RoutingMark: mark, ConnectTimeout: "4s",
@@ -82,27 +66,13 @@ func exitOutbound(exit exitlink.Instance, tag string, mark uint32) outboundConfi
 
 // ProbeConfig produces an isolated dial-only config for sing-box tools fetch.
 // It opens no listeners and never touches the running configuration.
-func ProbeConfig(proxy *exitlink.ProxyEndpoint, managed exitlink.Instance) ([]byte, error) {
+func ProbeConfig(managed exitlink.Instance) ([]byte, error) {
 	if managed.Kind != "server" || managed.Unavailable {
 		return nil, fmt.Errorf("invalid test hop")
 	}
 	if err := managed.Validate(); err != nil {
 		return nil, err
 	}
-	cfg := config{}
-	h := exitOutbound(managed, "test", 0)
-	if proxy != nil {
-		if err := proxy.Validate(); err != nil {
-			return nil, err
-		}
-		h.Tag = "via"
-		cfg.Outbounds = append(cfg.Outbounds, h)
-		p := exitOutbound(exitlink.Instance{External: proxy}, "test", 0)
-		p.Detour = "via"
-		p.ConnectTimeout = ""
-		cfg.Outbounds = append(cfg.Outbounds, p)
-	} else {
-		cfg.Outbounds = append(cfg.Outbounds, h)
-	}
-	return json.Marshal(map[string]any{"log": map[string]any{"disabled": true}, "outbounds": cfg.Outbounds})
+	outbounds := []outboundConfig{exitOutbound(managed, "test", 0)}
+	return json.Marshal(map[string]any{"log": map[string]any{"disabled": true}, "outbounds": outbounds})
 }

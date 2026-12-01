@@ -171,24 +171,17 @@ export interface ExternalProxy {
   has_password: boolean
 }
 export type ExitTarget = 'direct' | `p:${number}` | `s:${number}`
-export type TargetReason = 'self' | 'via_self' | 'removed' | 'upgrade_required' | 'address_required'
-export interface TargetChoice { via_unavailable?: boolean; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
+export type TargetReason = 'self' | 'removed' | 'upgrade_required' | 'address_required'
+export interface TargetChoice { inbound_count?: number; unhealthy?: number; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
 export interface ExitTargets {direct: 'direct'; servers: TargetChoice[]; proxies: TargetChoice[]}
 export interface InboundRoutePolicy {
   default: ExitTarget
   failure: ExitFailure
   rules: { match: DestinationMatch; target: ExitTarget }[]
 }
-export interface InstanceStatus {
-  target: ExitTarget; name: string; entry_id: number; entry_name: string
-  forwarded?: CycleBytes; source: string; port?: number; status: ExitLinkStatus; checked_at?: number; exit_ip?: string
-}
 export interface SavedProxy {
-  id: number; name: string; via_server_id: number; via_status?: TargetReason; proxy: ExternalProxy
-  instances: InstanceStatus[]; unhealthy: number
-}
-export interface ServerExit {
-  server_id: number; supported: boolean; instances: InstanceStatus[]; incoming: InstanceStatus[]; forwarded: CycleBytes
+  id: number; name: string; proxy: ExternalProxy
+  inbound_count: number; unhealthy: number
 }
 export interface OverviewServer extends Server {
   system: ServerStatus
