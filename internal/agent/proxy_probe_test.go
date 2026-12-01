@@ -41,7 +41,7 @@ func TestProxyObservesIPThroughEachProtocol(t *testing.T) {
 			}
 			port := ln.Addr().(*net.TCPAddr).Port
 			ln.Close()
-			p := exitlink.Proxy{Type: protocol, Host: "example.com", Port: port, Username: "test-user", Password: "fixture-password"}
+			p := exitlink.ProxyEndpoint{Type: protocol, Host: "example.com", Port: port, Username: "test-user", Password: "fixture-password"}
 			in := map[string]any{"type": "http", "listen": "127.0.0.1", "listen_port": port, "users": []map[string]string{{"username": p.Username, "password": p.Password}}}
 			if protocol == "socks5" {
 				in["type"] = "socks"
@@ -81,7 +81,7 @@ func TestProxyObservesIPThroughEachProtocol(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			through := func(p exitlink.Proxy) (netip.Addr, error) {
+			through := func(p exitlink.ProxyEndpoint) (netip.Addr, error) {
 				tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 					if address != net.JoinHostPort(p.Host, strconv.Itoa(port)) {
 						return nil, errors.New("unexpected direct dial")
@@ -105,9 +105,9 @@ func TestProxyCommandIsScopedAndExpiresWithRequest(t *testing.T) {
 	m := NewMaster(nil, nil, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	p := exitlink.Proxy{Type: "http", Host: "proxy.example.org", Port: 8080}
+	p := exitlink.ProxyEndpoint{Type: "http", Host: "proxy.example.org", Port: 8080}
 	received := make(chan netip.Addr, 1)
-	go func() { ip, _ := m.TestNodeProxy(ctx, 3, p); received <- ip }()
+	go func() { ip, _ := m.TestNodeOutbound(ctx, 3, &p, nil); received <- ip }()
 	var cmd *ProxyTestCommand
 	for cmd == nil && ctx.Err() == nil {
 		cmd = m.proxyCommand(3)
@@ -115,10 +115,10 @@ func TestProxyCommandIsScopedAndExpiresWithRequest(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	if cmd == nil || cmd.Proxy != p || m.proxyCommand(4) != nil {
+	if cmd == nil || *cmd.Proxy != p || m.proxyCommand(4) != nil {
 		t.Fatal("proxy sent to wrong entry")
 	}
-	if _, err := m.TestNodeProxy(ctx, 3, p); !errors.Is(err, ErrProxyBusy) {
+	if _, err := m.TestNodeOutbound(ctx, 3, &p, nil); !errors.Is(err, ErrProxyBusy) {
 		t.Fatal("concurrent request was not rejected")
 	}
 	m.FinishProxyTest(authenticated{id: 4}, ProxyTestResult{ID: cmd.ID, IP: "8.8.8.8"})
@@ -128,7 +128,7 @@ func TestProxyCommandIsScopedAndExpiresWithRequest(t *testing.T) {
 		t.Fatal("test result or cleanup was incorrect")
 	}
 	cancel()
-	if _, err := m.TestNodeProxy(ctx, 3, p); !errors.Is(err, context.Canceled) || m.proxyCommand(3) != nil {
+	if _, err := m.TestNodeOutbound(ctx, 3, &p, nil); !errors.Is(err, context.Canceled) || m.proxyCommand(3) != nil {
 		t.Fatal("canceled request retained proxy credentials")
 	}
 }

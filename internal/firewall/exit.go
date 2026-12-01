@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/revfanc/boxpanel/internal/exitlink"
@@ -22,6 +24,7 @@ const (
 )
 
 type ExitPort struct {
+	LinkID int64  `json:"link_id,omitempty"`
 	Port   int    `json:"port"`
 	Source string `json:"source"`
 }
@@ -98,6 +101,21 @@ func exitBatch(raw []byte, ports []ExitPort, finalize bool) (string, error) {
 			counters[c.Name] = true
 		}
 	}
+	// Keep the aggregate counters across reconfiguration. Reclaim counters
+	// owned only by retired listeners after replacing their accounting rules.
+	retired := maps.Clone(counters)
+	delete(retired, exitUp)
+	delete(retired, exitDown)
+	removeRetired := func(commands []string) []string {
+		if finalize {
+			for _, name := range slices.Sorted(maps.Keys(retired)) {
+				if _, ok := forwardCounterID(name); ok {
+					commands = append(commands, "delete counter inet "+exitTable+" "+name)
+				}
+			}
+		}
+		return commands
+	}
 	var commands []string
 	if len(ports) == 0 {
 		for _, chain := range []string{exitGuard, "flow_out", "flow_in"} {
@@ -107,7 +125,7 @@ func exitBatch(raw []byte, ports []ExitPort, finalize bool) (string, error) {
 		}
 		// Keep the counters available for the next accounting sample. There
 		// are no filtering or accounting hooks once the last port is removed.
-		return strings.Join(commands, "\n"), nil
+		return strings.Join(removeRetired(commands), "\n"), nil
 	}
 	if !exists {
 		commands = append(commands, "add table inet "+exitTable)
@@ -139,37 +157,96 @@ func exitBatch(raw []byte, ports []ExitPort, finalize bool) (string, error) {
 		commands = append(commands,
 			fmt.Sprintf("add rule inet %s flow_out meta l4proto { tcp, udp } meta mark 0x%08x ct mark set meta mark counter name %s", exitTable, fwmark.ExitForward, exitUp),
 			fmt.Sprintf("add rule inet %s flow_in meta l4proto { tcp, udp } ct direction reply ct mark 0x%08x counter name %s", exitTable, fwmark.ExitForward, exitDown))
+		for _, p := range ports {
+			mark := fwmark.ForwardPort(p.Port)
+			up, down := exitUp, exitDown
+			if p.LinkID > 0 && p.LinkID < exitlink.TestListenerBase {
+				suffix := "_" + strconv.FormatInt(p.LinkID, 10)
+				up += suffix
+				down += suffix
+				for _, name := range []string{up, down} {
+					delete(retired, name)
+					if !counters[name] {
+						commands = append(commands, "add counter inet "+exitTable+" "+name)
+					}
+				}
+			}
+			out := fmt.Sprintf("add rule inet %s flow_out meta l4proto { tcp, udp } meta mark 0x%08x ct mark set meta mark counter name %s", exitTable, mark, exitUp)
+			in := fmt.Sprintf("add rule inet %s flow_in meta l4proto { tcp, udp } ct direction reply ct mark 0x%08x counter name %s", exitTable, mark, exitDown)
+			if up != exitUp {
+				out += " counter name " + up
+				in += " counter name " + down
+			}
+			commands = append(commands, out, in)
+		}
 	}
-	return strings.Join(commands, "\n"), nil
+	return strings.Join(removeRetired(commands), "\n"), nil
 }
 
-func ReadExitCounters(ctx context.Context, runner host.Runner) (exitlink.Totals, bool, error) {
+func forwardCounterID(name string) (int64, bool) {
+	suffix, ok := strings.CutPrefix(name, exitUp+"_")
+	if !ok {
+		suffix, ok = strings.CutPrefix(name, exitDown+"_")
+	}
+	id, err := strconv.ParseInt(suffix, 10, 64)
+	return id, ok && err == nil && id > 0 && suffix == strconv.FormatInt(id, 10)
+}
+
+type ExitCounters struct {
+	Total exitlink.Totals
+	Links map[int64]exitlink.Totals
+}
+
+func ReadExitCounters(ctx context.Context, runner host.Runner) (ExitCounters, bool, error) {
 	if runner == nil {
 		runner = host.Native{}
 	}
 	raw, err := runner.Run(ctx, "nft", "-j", "list", "counters", "inet")
 	if err != nil {
-		return exitlink.Totals{}, false, fmt.Errorf("read exit counters: %w", err)
+		return ExitCounters{}, false, fmt.Errorf("read exit counters: %w", err)
 	}
 	var state trafficRuleset
 	if json.Unmarshal(raw, &state) != nil || state.NFTables == nil {
-		return exitlink.Totals{}, false, fmt.Errorf("invalid nftables exit counters")
+		return ExitCounters{}, false, fmt.Errorf("invalid nftables exit counters")
 	}
 	values := map[string]int64{}
+	ids := map[int64]bool{}
 	for _, obj := range state.NFTables {
 		c := obj.Counter
-		if c == nil || c.Family != "inet" || c.Table != exitTable || (c.Name != exitUp && c.Name != exitDown) {
+		if c == nil || c.Family != "inet" || c.Table != exitTable {
 			continue
 		}
+		if c.Name != exitUp && c.Name != exitDown {
+			id, ok := forwardCounterID(c.Name)
+			if !ok {
+				continue
+			}
+			ids[id] = true
+		}
 		if _, found := values[c.Name]; found || c.Bytes == nil {
-			return exitlink.Totals{}, false, fmt.Errorf("invalid exit counter pair")
+			return ExitCounters{}, false, fmt.Errorf("invalid exit counter pair")
 		}
 		values[c.Name] = int64(min(*c.Bytes, math.MaxInt64))
 	}
-	if len(values) == 1 {
-		return exitlink.Totals{}, false, fmt.Errorf("incomplete exit counter pair")
+	counters := ExitCounters{Links: map[int64]exitlink.Totals{}}
+	pair := func(suffix string) (exitlink.Totals, bool) {
+		up, u := values[exitUp+suffix]
+		down, d := values[exitDown+suffix]
+		return exitlink.Totals{Up: up, Down: down}, u && d
 	}
-	return exitlink.Totals{Up: values[exitUp], Down: values[exitDown]}, len(values) == 2, nil
+	var found bool
+	counters.Total, found = pair("")
+	if !found && len(values) > 0 {
+		return counters, false, fmt.Errorf("incomplete exit counters")
+	}
+	for id := range ids {
+		t, ok := pair("_" + strconv.FormatInt(id, 10))
+		if !ok {
+			return counters, false, fmt.Errorf("incomplete exit link counters")
+		}
+		counters.Links[id] = t
+	}
+	return counters, found, nil
 }
 
 // PurgeExit removes any remaining passive counters after uninstall has stopped

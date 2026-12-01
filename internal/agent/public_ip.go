@@ -3,8 +3,9 @@ package agent
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
+
+	"github.com/revfanc/boxpanel/internal/exitservice"
 )
 
 func (m ExitMonitor) samplePublicIP(ctx context.Context) error {
@@ -33,10 +34,10 @@ func (m ExitMonitor) ReconcilePublicIPs(ctx context.Context) error {
 			WITH RECURSIVE peers(id) AS (
 				SELECT s.id UNION
 				SELECT CASE WHEN l.entry_id=p.id THEN l.exit_id ELSE l.entry_id END
-				FROM peers p JOIN exit_links l ON l.exit_id IS NOT NULL AND p.id IN (l.entry_id,l.exit_id)
+				FROM peers p JOIN managed_peers l ON l.exit_id IS NOT NULL AND p.id IN (l.entry_id,l.exit_id)
 			)
 			SELECT 1 FROM peers JOIN servers peer ON peer.id=peers.id
-			WHERE (instr(coalesce(nullif(peer.public_ip,''),peer.exit_address),':')>0)
+			WHERE peer.status<>'removed' AND (instr(coalesce(nullif(peer.public_ip,''),peer.exit_address),':')>0)
 				<> (instr(s.public_ip,':')>0)
 		))`
 	applyAddresses := func(ctx context.Context, tx *sql.Tx) error {
@@ -44,26 +45,8 @@ func (m ExitMonitor) ReconcilePublicIPs(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("update managed link addresses: %w", err)
 		}
-		return nil
+		return exitservice.ReconcileState(ctx, tx)
 	}
-	// Check impact inside the writer transaction so concurrent link edits
-	// cannot commit a local configuration change through the DB-only path.
-	needsApply := errors.New("local link requires apply")
-	err := m.update(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var local bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM servers s WHERE "+pending+`
-			AND EXISTS (SELECT 1 FROM exit_links l JOIN servers home ON home.is_local=1
-			WHERE l.exit_id IS NOT NULL AND home.id IN (l.entry_id,l.exit_id) AND s.id IN (l.entry_id,l.exit_id)))`).Scan(&local)
-		if err != nil {
-			return fmt.Errorf("check local link address changes: %w", err)
-		}
-		if local {
-			return needsApply
-		}
-		return applyAddresses(ctx, tx)
-	})
-	if errors.Is(err, needsApply) {
-		return m.Manager.Apply(ctx, applyAddresses)
-	}
+	_, err := exitservice.Change(ctx, m.Writer, applyAddresses, m.Manager)
 	return err
 }

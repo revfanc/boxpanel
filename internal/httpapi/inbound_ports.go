@@ -58,7 +58,7 @@ func (a *api) inboundReservations(ctx context.Context, q inboundQuery, sockets m
 	if err := rows.Err(); err != nil {
 		return p, fmt.Errorf("read port reservations: %w", err)
 	}
-	exits, err := q.QueryContext(ctx, "SELECT port FROM exit_links WHERE exit_id=? ORDER BY port", server.id)
+	exits, err := q.QueryContext(ctx, "SELECT port FROM managed_ports WHERE exit_id=? ORDER BY port", server.id)
 	if err != nil {
 		return p, fmt.Errorf("read exit port reservations: %w", err)
 	}

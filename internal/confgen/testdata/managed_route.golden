@@ -41,6 +41,14 @@
           ]
         }
       }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "bp.exit-in.34",
+      "listen": "::",
+      "listen_port": 20001,
+      "method": "2022-blake3-aes-256-gcm",
+      "password": "ampqampqampqampqampqampqampqampqampqampqamo="
     }
   ],
   "outbounds": [
@@ -49,8 +57,13 @@
       "tag": "direct"
     },
     {
+      "routing_mark": 3103804961,
+      "type": "direct",
+      "tag": "bp-exit-forward-34"
+    },
+    {
       "type": "shadowsocks",
-      "tag": "bp-exit-probe-32-1",
+      "tag": "bp-exit-probe-s:32-1",
       "server": "198.51.100.2",
       "server_port": 20000,
       "method": "2022-blake3-aes-256-gcm",
@@ -61,48 +74,38 @@
       "routing_mark": 3070230529,
       "type": "direct",
       "tag": "direct-u1"
+    },
+    {
+      "routing_mark": 3070230529,
+      "type": "shadowsocks",
+      "tag": "bp-route-s:32-u1",
+      "server": "198.51.100.2",
+      "server_port": 20000,
+      "method": "2022-blake3-aes-256-gcm",
+      "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
+      "connect_timeout": "4s"
     }
   ],
   "route": {
-    "rule_set": [
+    "rules": [
       {
-        "type": "inline",
-        "tag": "bp-exit-split",
+        "action": "reject",
+        "type": "logical",
+        "mode": "and",
         "rules": [
           {
-            "domain": [
-              "model.example.org"
-            ],
-            "domain_suffix": [
-              "chatgpt.com"
-            ],
-            "ip_cidr": [
-              "203.0.113.5/32",
-              "2001:db8::5/128"
+            "inbound": [
+              "bp.exit-in.34"
             ]
           },
           {
-            "domain_suffix": [
-              "disneyplus.com",
-              "netflix.com"
+            "source_ip_cidr": [
+              "2001:db8::2/128"
             ],
-            "ip_cidr": [
-              "198.51.100.7/32",
-              "2001:db8:1::/48"
-            ]
-          },
-          {
-            "domain": [
-              "api.example.com"
-            ],
-            "domain_suffix": [
-              "example.net"
-            ]
+            "invert": true
           }
         ]
-      }
-    ],
-    "rules": [
+      },
       {
         "action": "sniff"
       },
@@ -118,15 +121,21 @@
         ]
       },
       {
-        "rule_set": [
-          "bp-exit-split"
-        ],
-        "auth_user": [
-          "alice"
-        ],
-        "action": "reject",
-        "inbound": [
-          "vless-reality-443"
+        "outbound": "bp-route-s:32-u1",
+        "action": "route",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "auth_user": [
+              "alice"
+            ]
+          }
         ]
       },
       {
@@ -136,6 +145,13 @@
       {
         "ip_is_private": true,
         "action": "reject"
+      },
+      {
+        "outbound": "bp-exit-forward-34",
+        "action": "route",
+        "inbound": [
+          "bp.exit-in.34"
+        ]
       },
       {
         "auth_user": [

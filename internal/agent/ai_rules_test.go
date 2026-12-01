@@ -62,18 +62,18 @@ func TestDailyAIRulesKeepLastWorkingSnapshot(t *testing.T) {
 			t.Fatalf("refresh error=%v, requests=%d; want failure=%v, requests=%d", err, requests, wantFailure, wantRequests)
 		}
 	}
-	mirror := func(mode string, presets ...string) {
+	mirror := func(presets ...string) {
 		t.Helper()
-		cfg := exitlink.Configuration{Outgoing: &exitlink.Outbound{Policy: exitlink.Policy{Mode: mode, Rules: exitlink.Rules{Presets: presets}}}}
+		cfg := exitlink.Configuration{Routes: map[int64]exitlink.RoutePolicy{1: {Default: exitlink.Direct, Failure: exitlink.Block, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: presets}, Target: "s:1"}}}}}
 		if err := db.SetSetting(ctx, m.Writer, db.AgentExit, cfg); err != nil {
 			t.Fatal(err)
 		}
 	}
-	mirror(exitlink.Split)
+	mirror()
 	run(false, 0)
-	mirror(exitlink.All, "ai")
+	mirror()
 	run(false, 0)
-	mirror(exitlink.Split, "ai")
+	mirror("ai")
 	run(false, 1)
 	original, err := db.GetSetting(ctx, m.Reader, db.ExitAIRules)
 	if err != nil || len(original.Prefixes) != 2 || len(original.Suffixes) != 1 || len(original.Domains) != 1 {
@@ -145,9 +145,9 @@ func TestStreamingRefreshIndependentOfAI(t *testing.T) {
 	if err := db.SetSetting(ctx, m.Writer, db.NodeRole, db.RoleAgent); err != nil {
 		t.Fatal(err)
 	}
-	configure := func(mode string, presets ...string) {
+	configure := func(presets ...string) {
 		t.Helper()
-		cfg := exitlink.Configuration{Outgoing: &exitlink.Outbound{Policy: exitlink.Policy{Mode: mode, Rules: exitlink.Rules{Presets: presets}}}}
+		cfg := exitlink.Configuration{Routes: map[int64]exitlink.RoutePolicy{1: {Default: exitlink.Direct, Failure: exitlink.Block, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: presets}, Target: "s:1"}}}}}
 		if err := db.SetSetting(ctx, m.Writer, db.AgentExit, cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -166,11 +166,11 @@ func TestStreamingRefreshIndependentOfAI(t *testing.T) {
 			t.Fatalf("cached rules=%v err=%v", r, err)
 		}
 	}
-	configure(exitlink.All, "streaming", "ai")
+	configure()
 	run(false, 0, 0)
-	configure(exitlink.Split, "streaming")
+	configure("streaming")
 	run(false, 0, 1)
-	configure(exitlink.Split, "streaming", "ai")
+	configure("streaming", "ai")
 	run(false, 1, 1)
 	now = now.Add(ruleRefreshInterval - time.Second)
 	run(false, 1, 1)

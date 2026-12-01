@@ -55,7 +55,7 @@
         "server_name": "proxy.example.org"
       },
       "type": "http",
-      "tag": "bp-exit-probe-32-1",
+      "tag": "bp-exit-probe-p:71-3",
       "server": "proxy.example.org",
       "server_port": 8080,
       "password": "fixture-proxy-pass",
@@ -74,7 +74,7 @@
       },
       "routing_mark": 3070230529,
       "type": "http",
-      "tag": "bp-exit-u1",
+      "tag": "bp-route-p:71-u1",
       "server": "proxy.example.org",
       "server_port": 8080,
       "password": "fixture-proxy-pass",
@@ -98,13 +98,21 @@
         ]
       },
       {
-        "auth_user": [
-          "alice"
-        ],
-        "outbound": "bp-exit-u1",
+        "outbound": "bp-route-p:71-u1",
         "action": "route",
-        "inbound": [
-          "vless-reality-443"
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "auth_user": [
+              "alice"
+            ]
+          }
         ]
       },
       {

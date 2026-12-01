@@ -106,29 +106,19 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 	for _, in := range s.Exit.Incoming {
 		secrets = append(secrets, in.Password)
 	}
-	for _, out := range s.Exit.Named {
+	for _, out := range s.Exit.Targets {
 		secrets = append(secrets, out.Password)
 		if out.External != nil {
 			secrets = append(secrets, out.External.Password)
 		}
-		p, err := db.ReadNamedProbe(ctx, tx, out.ID)
+		p, err := db.ReadProbe(ctx, tx, out.Target)
 		if err != nil {
 			return s, secrets, err
 		}
-		if s.NamedProbes == nil {
-			s.NamedProbes = make(map[int64]exitlink.Probe)
+		if s.Probes == nil {
+			s.Probes = make(map[exitlink.Target]exitlink.Probe)
 		}
-		s.NamedProbes[out.ID] = p
-	}
-	if s.Exit.Outgoing != nil {
-		secrets = append(secrets, s.Exit.Outgoing.Password)
-		if proxy := s.Exit.Outgoing.External; proxy != nil {
-			secrets = append(secrets, proxy.Password)
-		}
-		s.ExitProbe, err = db.GetSetting(ctx, tx, db.ExitProbe)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		}
+		s.Probes[out.Target] = p
 	}
 	return s, secrets, err
 }
@@ -153,7 +143,7 @@ func planFor(s confgen.Snapshot) (firewall.Plan, error) {
 		p.Ports = append(p.Ports, firewall.Port{Port: in.Port, Proto: proto})
 	}
 	for _, in := range s.Exit.Incoming {
-		p.ExitPorts = append(p.ExitPorts, firewall.ExitPort{Port: in.Port, Source: in.Source})
+		p.ExitPorts = append(p.ExitPorts, firewall.ExitPort{LinkID: in.ID, Port: in.Port, Source: in.Source})
 	}
 	return p, p.Validate()
 }

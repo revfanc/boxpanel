@@ -16,6 +16,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/firewall"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
@@ -23,6 +24,7 @@ import (
 )
 
 type ExitMonitor struct {
+	SingboxBinary  string
 	Writer, Reader *sql.DB
 	Manager        interface {
 		Apply(context.Context, singbox.Mutation) error
@@ -35,11 +37,11 @@ type ExitMonitor struct {
 	BootID          string
 	Logger          *slog.Logger
 	Maintenance     func(context.Context) (func(), bool)
-	OnTransition    func(context.Context, *sql.Tx, int64, int64, string, time.Time, time.Time, bool) error
+	OnTransition    func(context.Context, *sql.Tx, int64, exitlink.Target, string, time.Time, time.Time, bool) error
 
 	// Test seams for the loopback controller and kernel.
 	probe    func(context.Context, int, string, exitlink.Revision) (bool, error)
-	counters func(context.Context) (exitlink.Totals, bool, error)
+	counters func(context.Context) (firewall.ExitCounters, bool, error)
 	now      func() time.Time
 }
 
@@ -74,6 +76,10 @@ func (m *ExitMonitor) tick(ctx context.Context) {
 		}
 	}
 	if m.ManageAddresses {
+		if err := m.expireTests(ctx); err != nil && m.Logger != nil {
+			m.Logger.Warn("临时测试链路清理失败，将在下一轮重试。")
+		}
+
 		if err := m.ReconcilePublicIPs(ctx); err != nil && ctx.Err() == nil && m.Logger != nil {
 			m.Logger.Warn("公网 IP 变更尚未生效，请检查 sing-box 和防火墙。系统将在下一轮重试。")
 		}
@@ -98,7 +104,7 @@ func (m ExitMonitor) currentTime() time.Time {
 
 func (m ExitMonitor) checkLink(ctx context.Context) error {
 	config, err := db.ReadLocalExit(ctx, m.Reader)
-	if err != nil || config.Outgoing == nil && len(config.Named) == 0 {
+	if err != nil || len(config.Targets) == 0 {
 		return err
 	}
 	port, err := db.GetSetting(ctx, m.Reader, db.ClashAPIPort)
@@ -109,27 +115,24 @@ func (m ExitMonitor) checkLink(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	outbounds := config.Named
-	if config.Outgoing != nil {
-		outbounds = append(outbounds, *config.Outgoing)
-	}
+	outbounds := config.Targets
 	// Probe independent paths together so one timeout does not delay every path.
 	results := make([]error, len(outbounds))
 	var wg sync.WaitGroup
 	for i, out := range outbounds {
-		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out) })
+		if out.Unavailable {
+			continue
+		}
+		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out, config.Instance(out.Via)) })
 	}
 	wg.Wait()
 	return errors.Join(results...)
 }
 
-func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Outbound) error {
+func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Instance, via *exitlink.Instance) error {
 	revision := out.Revision
 	readProbe := func(q db.SettingsDB) (exitlink.Probe, error) {
-		if out.Name != "" {
-			return db.ReadNamedProbe(ctx, q, out.ID)
-		}
-		return db.GetSetting(ctx, q, db.ExitProbe)
+		return db.ReadProbe(ctx, q, out.Target)
 	}
 	before, err := readProbe(m.Reader)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -145,6 +148,16 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 	}
 	now := m.currentTime()
 	result := before.WithResult(revision, now, success)
+	if success && m.probe == nil && (result.IPCheckedAt == 0 || now.Unix()-result.IPCheckedAt >= 300) {
+		result.IPCheckedAt = now.Unix()
+		if out.Kind == "server" {
+			via = &out
+		}
+		if ip, err := TestOutbound(ctx, m.SingboxBinary, out.External, via); err == nil {
+			result.ExitIP = ip.String()
+		}
+	}
+
 	update := func(result exitlink.Probe) singbox.Mutation {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			local, err := db.LocalServerID(ctx, tx)
@@ -155,27 +168,18 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 			if err != nil {
 				return err
 			}
-			active := current.Outgoing
-			if out.Name != "" {
-				active = current.OutboundNamed(out.Name)
-			}
-			if active == nil || active.Revision != revision {
+			active := current.Instance(out.Target)
+			if active == nil || active.Unavailable || active.Revision != revision {
 				return errObsoleteExitProbe
 			}
 			prior, err := readProbe(tx)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if prior.Revision == revision && prior.CheckedAt >= result.CheckedAt {
+			if prior.Revision() == revision && prior.CheckedAt >= result.CheckedAt {
 				return errObsoleteExitProbe
 			}
-			var linkID int64
-			if out.Name != "" {
-				linkID = out.ID
-				err = db.SaveNamedProbe(ctx, tx, result)
-			} else {
-				err = db.SetSetting(ctx, tx, db.ExitProbe, result)
-			}
+			err = db.SaveProbe(ctx, tx, result)
 			if err != nil {
 				return err
 			}
@@ -183,7 +187,7 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 				if m.OnTransition == nil {
 					return nil
 				}
-				return m.OnTransition(ctx, tx, local, linkID, ip, time.Unix(incident, 0), now, recovered)
+				return m.OnTransition(ctx, tx, local, out.Target, ip, time.Unix(incident, 0), now, recovered)
 			})
 		}
 	}
@@ -248,18 +252,24 @@ func (m ExitMonitor) sampleUsage(ctx context.Context) error {
 	}
 	fetch := m.counters
 	if fetch == nil {
-		fetch = func(ctx context.Context) (exitlink.Totals, bool, error) { return firewall.ReadExitCounters(ctx, nil) }
+		fetch = func(ctx context.Context) (firewall.ExitCounters, bool, error) {
+			return firewall.ReadExitCounters(ctx, nil)
+		}
 	}
 	sampleCtx, stop := context.WithTimeout(ctx, 2*time.Second)
-	raw, found, err := fetch(sampleCtx)
+	observed, found, err := fetch(sampleCtx)
 	stop()
 	if err != nil || !found {
 		return err
 	}
+	raw := observed.Total
 	if !raw.Valid() {
 		return fmt.Errorf("read exit accounting: negative counter")
 	}
 	return m.update(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := storeForwardSamples(ctx, tx, m.BootID, observed.Links); err != nil {
+			return err
+		}
 		checkpoint, err := db.GetSetting(ctx, tx, db.ExitUsage)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -267,16 +277,7 @@ func (m ExitMonitor) sampleUsage(ctx context.Context) error {
 		if checkpoint.BootID == m.BootID && checkpoint.Raw == raw && err == nil {
 			return nil
 		}
-		delta := raw
-		if checkpoint.BootID == m.BootID {
-			if raw.Up >= checkpoint.Raw.Up {
-				delta.Up -= checkpoint.Raw.Up
-			}
-			if raw.Down >= checkpoint.Raw.Down {
-				delta.Down -= checkpoint.Raw.Down
-			}
-		}
-		total := exitlink.Totals{Up: traffic.AddBytes(checkpoint.Total.Up, delta.Up), Down: traffic.AddBytes(checkpoint.Total.Down, delta.Down)}
+		delta, total := forwardDelta(checkpoint, m.BootID, raw)
 		if err := db.SetSetting(ctx, tx, db.ExitUsage, db.ExitCheckpoint{BootID: m.BootID, Raw: raw, Total: total}); err != nil {
 			return err
 		}
@@ -307,6 +308,50 @@ func (m ExitMonitor) update(ctx context.Context, update singbox.Mutation) error 
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit exit monitor transaction: %w", err)
+	}
+	return nil
+}
+
+func (m ExitMonitor) expireTests(ctx context.Context) error {
+	var expired bool
+	if err := m.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM proxy_tests WHERE expires_at<=?)", m.currentTime().Unix()).Scan(&expired); err != nil || !expired {
+		return err
+	}
+	_, err := exitservice.Change(ctx, m.Writer, func(ctx context.Context, tx *sql.Tx) error { return exitservice.ExpireTests(ctx, tx, m.currentTime()) }, m.Manager)
+	return err
+}
+
+func forwardDelta(checkpoint db.ExitCheckpoint, boot string, raw exitlink.Totals) (exitlink.Totals, exitlink.Totals) {
+	delta := raw
+	if checkpoint.BootID == boot {
+		if raw.Up >= checkpoint.Raw.Up {
+			delta.Up -= checkpoint.Raw.Up
+		}
+		if raw.Down >= checkpoint.Raw.Down {
+			delta.Down -= checkpoint.Raw.Down
+		}
+	}
+	total := exitlink.Totals{Up: traffic.AddBytes(checkpoint.Total.Up, delta.Up), Down: traffic.AddBytes(checkpoint.Total.Down, delta.Down)}
+	return delta, total
+}
+
+func storeForwardSamples(ctx context.Context, tx *sql.Tx, boot string, samples map[int64]exitlink.Totals) error {
+	for id, raw := range samples {
+		var old db.ExitCheckpoint
+		err := tx.QueryRowContext(ctx, "SELECT boot,raw_up,raw_down,up,down FROM forward_samples WHERE link_id=?", id).Scan(&old.BootID, &old.Raw.Up, &old.Raw.Down, &old.Total.Up, &old.Total.Down)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read forwarding checkpoint: %w", err)
+		}
+		if err == nil && old.BootID == boot && old.Raw == raw {
+			continue
+		}
+		_, total := forwardDelta(old, boot, raw)
+		if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO forward_samples(link_id,boot,raw_up,raw_down,up,down) VALUES(?,?,?,?,?,?)", id, boot, raw.Up, raw.Down, total.Up, total.Down); err != nil {
+			return fmt.Errorf("checkpoint forwarded link traffic: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE exit_links SET forwarded_up=?,forwarded_down=? WHERE id=? AND exit_id=(SELECT id FROM servers WHERE is_local)", total.Up, total.Down, id); err != nil {
+			return fmt.Errorf("record local link traffic: %w", err)
+		}
 	}
 	return nil
 }

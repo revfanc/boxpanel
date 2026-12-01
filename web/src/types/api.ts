@@ -151,6 +151,7 @@ export interface ServerTraffic {
 export type TrafficMetric = 'interface' | 'user' | 'forwarded' | 'inbound' | 'outbound'
 export type TrafficRange = '24h' | '7d' | '30d'
 export interface TrafficHistory {
+  outbound_names?: Record<string,string>
   dimensions?: string[]
   metric: TrafficMetric
   step: number
@@ -159,14 +160,8 @@ export interface TrafficHistory {
 }
 export type ExitPreset = 'ai' | 'streaming'
 export type ExitFailure = 'block' | 'direct'
-export type ExitLinkStatus = 'detached' | 'syncing' | 'checking' | 'available' | 'unavailable' | 'fallback' | 'stale' | 'upgrade_required' | 'policy_pending'
-export type ExitUnavailable = 'upgrade_required' | 'pending' | 'address_required' | 'address_family' | 'ports_pending'
-export interface ExitSettings {
-  exit_server_id: number
-  mode: 'split' | 'all'
-  failure: ExitFailure
-  rules: { presets: ExitPreset[]; domains: string[]; domain_suffixes: string[] }
-}
+export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'removed' | 'address_required' | 'stale' | 'upgrade_required' | 'policy_pending'
+export interface DestinationMatch {presets: ExitPreset[]; domains: string[]; domain_suffixes: string[]}
 export type ProxyProtocol = 'socks5' | 'http' | 'https'
 export interface ExternalProxy {
   type: ProxyProtocol
@@ -175,22 +170,25 @@ export interface ExternalProxy {
   username: string
   has_password: boolean
 }
+export type ExitTarget = 'direct' | `p:${number}` | `s:${number}`
+export type TargetReason = 'self' | 'via_self' | 'removed' | 'upgrade_required' | 'address_required'
+export interface TargetChoice { via_unavailable?: boolean; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
+export interface ExitTargets {direct: 'direct'; servers: TargetChoice[]; proxies: TargetChoice[]}
 export interface InboundRoutePolicy {
-  default: string
-  rules: { match: ExitSettings['rules']; outbound: string }[]
+  default: ExitTarget
+  failure: ExitFailure
+  rules: { match: DestinationMatch; target: ExitTarget }[]
+}
+export interface InstanceStatus {
+  target: ExitTarget; name: string; entry_id: number; entry_name: string
+  forwarded?: CycleBytes; source: string; port?: number; status: ExitLinkStatus; checked_at?: number; exit_ip?: string
+}
+export interface SavedProxy {
+  id: number; name: string; via_server_id: number; via_status?: TargetReason; proxy: ExternalProxy
+  instances: InstanceStatus[]; unhealthy: number
 }
 export interface ServerExit {
-  shared_outbounds?: string[]
-  routing_supported?: boolean
-  outbounds?: string[]
-  has_default?: boolean
-  external_supported: boolean
-  server_id: number
-  address: string
-  supported: boolean
-  link: (ExitSettings & { external_proxy?: ExternalProxy; status: ExitLinkStatus; checked_at: number | null; port: number }) | null
-  candidates: { id: number; name: string; address: string; unavailable_reason?: ExitUnavailable }[]
-  forwarded: CycleBytes
+  server_id: number; supported: boolean; instances: InstanceStatus[]; incoming: InstanceStatus[]; forwarded: CycleBytes
 }
 export interface OverviewServer extends Server {
   system: ServerStatus
@@ -243,7 +241,7 @@ export type Hysteria2Input = Partial<Omit<Hysteria2Options, 'port_hopping'>> & {
   obfs_password?: string
   port_hopping?: Partial<PortHopping>
 }
-export type InboundInput = { route_policy?: InboundRoutePolicy | 'inherit' } & Partial<Pick<InboundBase, 'tag' | 'port' | 'enabled' | 'remark' | 'server_id'>> & (
+export type InboundInput = { route_policy?: InboundRoutePolicy } & Partial<Pick<InboundBase, 'tag' | 'port' | 'enabled' | 'remark' | 'server_id'>> & (
   | { protocol: 'vless_reality'; options?: RealityInput }
   | { protocol: 'hysteria2'; options?: Hysteria2Input }
 )
@@ -302,7 +300,7 @@ export type BillingMode = 'out' | 'both' | 'max' | 'in'
 export type NotificationChannel = 'bark' | 'server_chan' | 'telegram'
 export type AlertKind = 'user_quota_80' | 'user_quota_100' | 'user_expiring' | 'user_expired' | 'user_stopped'
   | 'server_quota_80' | 'server_quota_90' | 'server_quota_100' | 'certificate_warning' | 'core_down' | 'core_recovered'
-  | 'server_offline' | 'server_recovered' | 'exit_down' | 'exit_recovered'
+  | 'server_offline' | 'server_recovered' | 'exit_down' | 'exit_recovered' | 'exit_target_unavailable' | 'exit_target_recovered'
 
 export interface AlertConfig {
   interface: string

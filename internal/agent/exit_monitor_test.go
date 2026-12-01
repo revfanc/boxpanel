@@ -17,6 +17,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/firewall"
 	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
@@ -84,6 +85,35 @@ func TestMonitorRetainsPublicIPAcrossFailuresAndRefreshes(t *testing.T) {
 	}
 }
 
+func TestPublicIPReconciliationIgnoresLocalCoreLiveness(t *testing.T) {
+	ctx := t.Context()
+	conn := monitorDB(t)
+	key, err := exitlink.NewPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
+ INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'entry','','8.8.8.8',7,'online');
+ INSERT INTO exit_links(entry_id,exit_id,port,password,checked_at,available) VALUES(2,1,20000,?,123,1)`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ExitMonitor{Writer: conn}
+	for _, active := range []bool{false, false, true} {
+		if _, err := conn.Exec("UPDATE servers SET singbox_active=? WHERE is_local", active); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.ReconcilePublicIPs(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var intact bool
+		if err := conn.QueryRow(`SELECT unavailable='' AND password=? AND revision=1 AND checked_at=123 AND available=1
+			FROM exit_links WHERE entry_id=2`, key).Scan(&intact); err != nil || !intact {
+			t.Fatalf("local core sample %t changed remote entry state: %v", active, err)
+		}
+	}
+}
+
 func TestLinkFamilySwitchWaitsForAllConnectedPeers(t *testing.T) {
 	ctx := t.Context()
 	conn := monitorDB(t)
@@ -92,9 +122,9 @@ func TestLinkFamilySwitchWaitsForAllConnectedPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9',public_ip='2606:4700::1' WHERE id=1;
-		INSERT INTO servers(id,name,public_host,exit_address,public_ip) VALUES(2,'exit','','8.8.8.8','2606:4700::2'),(3,'peer','','8.8.4.4',''),(4,'independent','','1.1.1.1','1.0.0.1');
-		INSERT INTO exit_links(entry_id,exit_id,port,password,mode,failure,rules)
-		VALUES (1,2,20000,?,'all','block','{}'), (3,2,20001,?,'all','block','{}')`, key, key)
+		INSERT INTO servers(id,name,public_host,exit_address,public_ip,protocol,status) VALUES(2,'exit','','8.8.8.8','2606:4700::2',7,'online'),(3,'peer','','8.8.4.4','',7,'online'),(4,'independent','','1.1.1.1','1.0.0.1',7,'online');
+		INSERT INTO exit_links(entry_id,exit_id,port,password)
+		VALUES (1,2,20000,?),(3,2,20001,?)`, key, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,9 +154,9 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO servers(id,name,public_host,exit_address) VALUES(2,'exit','8.8.8.8','8.8.8.8');
+	if _, err := conn.Exec(`INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'exit','8.8.8.8','8.8.8.8',7,'online');
 		UPDATE servers SET exit_address='9.9.9.9' WHERE id=1;
-		INSERT INTO exit_links(id,entry_id,exit_id,port,password,mode,failure,rules) VALUES (1,1,2,20000,?,'all','direct','{}')`, key); err != nil {
+		INSERT INTO exit_links(id,entry_id,exit_id,port,password) VALUES (1,1,2,20000,?)`, key); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetSetting(ctx, conn, db.ClashAPIPort, 2053); err != nil {
@@ -141,7 +171,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	applier := &exitMonitorApplier{writer: conn}
 	monitor := ExitMonitor{Writer: conn, Reader: conn, Manager: applier, now: func() time.Time { return now },
 		probe: func(_ context.Context, port int, secret string, revision exitlink.Revision) (bool, error) {
-			if port != 2053 || secret != "test-secret" || revision != (exitlink.Revision{ID: 1, Version: 1}) {
+			if port != 2053 || secret != "test-secret" || revision != (exitlink.Revision{Target: "s:2", Version: 1}) {
 				t.Fatal("incorrect local probe target")
 			}
 			if switchAddress {
@@ -151,7 +181,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 			}
 			return success, nil
 		},
-		OnTransition: func(_ context.Context, _ *sql.Tx, entry, _ int64, address string, incident, _ time.Time, recovered bool) error {
+		OnTransition: func(_ context.Context, _ *sql.Tx, entry int64, _ exitlink.Target, address string, incident, _ time.Time, recovered bool) error {
 			if entry != 1 || address != "8.8.8.8" || incident.Unix() != 1030 {
 				t.Fatal("wrong exit incident")
 			}
@@ -171,7 +201,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	}
 	applier.err = errors.New("apply failed")
 	run(applier.err)
-	if p, err := db.GetSetting(ctx, conn, db.ExitProbe); err != nil || p.Available == nil || *p.Available || p.PolicyDown {
+	if p, err := db.ReadProbe(ctx, conn, "s:2"); err != nil || p.Available == nil || *p.Available || p.PolicyDown {
 		t.Fatal("failed apply should report the outage without recording fallback", err)
 	}
 	applier.err = nil
@@ -184,7 +214,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	}
 	switchAddress = true
 	run(nil)
-	if p, err := db.GetSetting(ctx, conn, db.ExitProbe); err != nil || p.CheckedAt != 1120 {
+	if p, err := db.ReadProbe(ctx, conn, "s:2"); err != nil || p.CheckedAt != 1120 {
 		t.Fatal("probe against a superseded address was committed", err)
 	}
 }
@@ -197,7 +227,9 @@ func TestExitCountersResumeAndHandleNewBoot(t *testing.T) {
 	}
 	raw := exitlink.Totals{Up: 12, Down: 8}
 	monitor := ExitMonitor{Writer: conn, Reader: conn, BootID: "first",
-		counters: func(context.Context) (exitlink.Totals, bool, error) { return raw, true, nil }}
+		counters: func(context.Context) (firewall.ExitCounters, bool, error) {
+			return firewall.ExitCounters{Total: raw}, true, nil
+		}}
 	expect := func(want exitlink.Totals) {
 		t.Helper()
 		if err := monitor.sampleUsage(ctx); err != nil {
@@ -219,7 +251,7 @@ func TestExitCountersResumeAndHandleNewBoot(t *testing.T) {
 }
 
 func TestExitProbeUsesThePrivateControllerAndAnAlternateTarget(t *testing.T) {
-	revision := exitlink.Revision{ID: 3, Version: 9}
+	revision := exitlink.Revision{Target: "p:3", Version: 9}
 	var requests atomic.Int32
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := requests.Add(1)
@@ -240,12 +272,13 @@ func TestExitProbeUsesThePrivateControllerAndAnAlternateTarget(t *testing.T) {
 	}
 }
 
-func TestNamedOutboundProbesAreIndependent(t *testing.T) {
+func TestInstanceProbesAreIndependent(t *testing.T) {
 	ctx := t.Context()
 	conn := monitorDB(t)
-	_, err := conn.Exec(`INSERT INTO exit_links(id,entry_id,name,external_proxy,port,password,mode,failure,rules)
-        VALUES(41,1,'office','{"type":"http","host":"office.example.org","port":443}',443,'','all','block','{}'),
-              (42,1,'media','{"type":"http","host":"media.example.org","port":443}',443,'','all','direct','{}')`)
+	_, err := conn.Exec(`INSERT INTO proxies(id,name,proxy) VALUES
+ (41,'office','{"type":"http","host":"office.example.org","port":443}'),
+ (42,'media','{"type":"http","host":"media.example.org","port":443}');
+ INSERT INTO exit_links(entry_id,proxy_id) VALUES(1,41),(1,42)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +290,9 @@ func TestNamedOutboundProbesAreIndependent(t *testing.T) {
 	}
 	now := time.Unix(1000, 0)
 	monitor := ExitMonitor{Writer: conn, Reader: conn, Manager: &exitMonitorApplier{writer: conn}, now: func() time.Time { return now },
-		probe: func(_ context.Context, _ int, _ string, r exitlink.Revision) (bool, error) { return r.ID == 41, nil }}
+		probe: func(_ context.Context, _ int, _ string, r exitlink.Revision) (bool, error) {
+			return r.Target == "p:41", nil
+		}}
 	for range 2 {
 		if err := monitor.checkLink(ctx); err != nil {
 			t.Fatal(err)
@@ -265,9 +300,42 @@ func TestNamedOutboundProbesAreIndependent(t *testing.T) {
 		now = now.Add(exitlink.ProbeEvery)
 	}
 	for _, id := range []int64{41, 42} {
-		p, err := db.ReadNamedProbe(ctx, conn, id)
+		p, err := db.ReadProbe(ctx, conn, exitlink.ProxyTarget(id))
 		if err != nil || p.Available == nil || *p.Available != (id == 41) || p.PolicyDown != (id == 42) {
 			t.Fatal(id, p, err)
+		}
+	}
+}
+
+func TestForwardedTrafficPerListener(t *testing.T) {
+	ctx := t.Context()
+	conn := monitorDB(t)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO servers(id,name,public_host) VALUES(2,'a',''),(3,'b','');
+ INSERT INTO exit_links(id,entry_id,exit_id,port,password) VALUES(10,2,1,20000,printf('%044d',0)),(20,3,1,20001,printf('%044d',0)),(30,1,2,20002,printf('%044d',0))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := map[int64]exitlink.Totals{10: {Up: 12, Down: 17}, 20: {Up: 30, Down: 40}}
+	for _, boot := range []string{"one", "one", "two"} {
+		if err := storeForwardSamples(ctx, tx, boot, sample); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := &ExitReport{Forwarded: map[int64]exitlink.Totals{10: {Up: 999}, 30: {Up: 101, Down: 50}}}
+	for range 2 {
+		if err := new(Master).recordExitReport(ctx, tx, 2, report, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[int64]exitlink.Totals{10: {Up: 24, Down: 34}, 20: {Up: 60, Down: 80}, 30: {Up: 101, Down: 50}} {
+		var got exitlink.Totals
+		if err := tx.QueryRow("SELECT forwarded_up,forwarded_down FROM exit_links WHERE id=?", id).Scan(&got.Up, &got.Down); err != nil || got != want {
+			t.Fatalf("link %d forwarded %+v want %+v: %v", id, got, want, err)
 		}
 	}
 }

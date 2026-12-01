@@ -115,6 +115,10 @@ type CoreAlertState struct {
 	Alerted  bool
 }
 
+func NodeAlertCore(serverID int64) SettingKey[CoreAlertState] {
+	return SettingKey[CoreAlertState]{fmt.Sprintf("alert_core_node_%d", serverID)}
+}
+
 // RulesSettings is the JSON storage shape defined in docs/CONFIG.md section 3.
 type RulesSettings struct {
 	Preset         string      `json:"preset"`

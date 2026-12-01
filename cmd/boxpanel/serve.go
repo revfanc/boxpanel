@@ -264,6 +264,8 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 	}
 	nodes.OnStopped, nodes.Logger = alertService.UserStopped, logger
 	nodes.OnAvailability = alertService.ServerAvailability
+	nodes.OnCoreSample = alertService.NodeCoreSample
+	nodes.ExitApplier = manager
 	nodes.OnExitAvailability = alertService.ExitAvailability
 	var masterUpgrade httpapi.MasterUpgrade
 	standardPaths, _ := (pathFlags{}).resolve(false)
@@ -304,7 +306,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 		}
 	}
 	panel.build = func(settings httpapi.PanelSettings) (http.Handler, error) {
-		api := httpapi.New(service, httpapi.Options{MasterUpgrade: masterUpgrade, WebPath: settings.WebPath, Dev: opts.dev, Logger: logger, System: system, Singbox: manager, DB: conn, ReadDB: reader, Applier: manager, PanelPort: settings.WebPort, Subscriptions: store, PreparePanel: panel.prepare, Certificates: certificates, Backups: backupAPI, Migration: migrations, Alerts: alertService, Agents: nodes, AgentPin: certificates.FallbackPin,
+		api := httpapi.New(service, httpapi.Options{SingboxBinary: opts.core.binary, MasterUpgrade: masterUpgrade, WebPath: settings.WebPath, Dev: opts.dev, Logger: logger, System: system, Singbox: manager, DB: conn, ReadDB: reader, Applier: manager, PanelPort: settings.WebPort, Subscriptions: store, PreparePanel: panel.prepare, Certificates: certificates, Backups: backupAPI, Migration: migrations, Alerts: alertService, Agents: nodes, AgentPin: certificates.FallbackPin,
 			RealityLookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
 				return net.DefaultResolver.LookupNetIP(ctx, "ip", name)
 			}})
@@ -376,7 +378,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 		}
 		go func() { defer close(trafficDone); scheduler.Run(workerCtx) }()
 		bootID, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
-		exitMonitor := agent.ExitMonitor{DetectIP: sysinfo.DefaultIPProbe, ManageAddresses: true, Writer: conn, Reader: reader, Manager: manager, BootID: strings.TrimSpace(string(bootID)),
+		exitMonitor := agent.ExitMonitor{SingboxBinary: opts.core.binary, DetectIP: sysinfo.DefaultIPProbe, ManageAddresses: true, Writer: conn, Reader: reader, Manager: manager, BootID: strings.TrimSpace(string(bootID)),
 			Logger: logger, OnTransition: alertService.ExitAvailability, Maintenance: alertOptions.Maintenance}
 		go func() { defer close(exitDone); exitMonitor.Run(workerCtx) }()
 	} else {

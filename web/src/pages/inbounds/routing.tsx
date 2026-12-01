@@ -1,72 +1,124 @@
 import { useId, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChoiceSelect } from '@/components/ChoiceSelect'
-import { ErrorNotice, Loading } from '@/components/Feedback'
-import { Notice } from '@/components/ResourceUI'
+import { ErrorNotice } from '@/components/Feedback'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { zhCN as t } from '@/i18n/zh-CN'
-import { serverExitQuery, serversQuery } from '@/lib/resources'
-import type { InboundRoutePolicy } from '@/types/api'
+import { exitTargetsQuery } from '@/lib/resources'
+import { ProxyEditor } from '@/pages/proxies'
+import type { DestinationMatch, InboundRoutePolicy, ExitTarget, TargetChoice, ExitFailure } from '@/types/api'
 
 const ex = t.exitServers
-const inherit = ':inherit'
-type Step = InboundRoutePolicy['rules'][number]
+const initialMatch = (): DestinationMatch => ({ presets: ['ai', 'streaming'], domains: [], domain_suffixes: [] })
 
-export function RoutingEditor({serverID, value, onChange}: {
-  serverID?: number; value: InboundRoutePolicy | null; onChange: (policy: InboundRoutePolicy | null) => void
-}) {
-  const [open,setOpen] = useState(false)
-  const servers = useQuery({...serversQuery, enabled: open && !serverID})
-  const id = serverID ?? servers.data?.find(server => server.is_local)?.id
-  const settings = useQuery({...serverExitQuery(id ?? 0), enabled: open && !!id})
-  const label = useId()
-  const data = settings.data
-  const options = [{value:'direct',label:ex.directTarget},
-    ...(data?.has_default ? [{value:'default',label:ex.defaultResource}] : []),
-    ...Array.from(new Set([...(data?.outbounds ?? []), ...(data?.shared_outbounds ?? [])])).map(name => ({value:name,label:name}))]
-  const choices = (selected: string) => options.some(option => option.value === selected)
-    ? options : [...options,{value:selected,label:ex.missing(selected),disabled:true}]
-  function updateRule(index: number, step: Step) {
-    if (value) onChange({...value, rules:value.rules.map((existing,i) => i === index ? step : existing)})
+function MatchFields({ value, change }: { value: DestinationMatch; change: (next: DestinationMatch) => void }) {
+  const id = useId()
+  return <div className="space-y-3">
+    <div className="flex flex-wrap gap-3">
+      {(['ai', 'streaming'] as const).map(preset => <Label key={preset}>
+        <Checkbox checked={value.presets.includes(preset)} onCheckedChange={checked => change({
+          ...value, presets: checked ? [...value.presets, preset] : value.presets.filter(p => p !== preset),
+        })} />
+        {ex.presets[preset]}
+      </Label>)}
+    </div>
+    {(['domains', 'domain_suffixes'] as const).map(field => <div key={field}>
+      <Label htmlFor={id + field}>{field === 'domains' ? ex.domains : ex.suffixes}</Label>
+      <Textarea id={id + field} rows={2} value={value[field].join('\n')}
+        onChange={e => change({ ...value, [field]: e.target.value.split('\n') })} />
+    </div>)}
+  </div>
+}
+
+interface RoutingProps {
+  serverID?: number
+  value: InboundRoutePolicy
+  onChange: (policy: InboundRoutePolicy) => void
+}
+
+export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
+  const query = useQuery(exitTargetsQuery(serverID))
+  const [advanced, setAdvanced] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const id = useId()
+  const group = (items: TargetChoice[], name: string) => items.map(item => ({
+    value: item.target, label: item.name + (item.reason ? ' · ' + ex.reasons[item.reason] : item.status ? ' · ' + ex.states[item.status] : ''),
+    group: name, disabled: !!item.reason,
+  }))
+  const options = [{ value: 'direct', label: ex.directTarget }, ...group(query.data?.servers ?? [], ex.servers),
+    ...group(query.data?.proxies ?? [], ex.title)]
+  function choices(selected: ExitTarget) {
+    return options.some(o => o.value === selected) ? options :
+      [...options, { value: selected, label: ex.missing(selected), disabled: true }]
   }
-  return <details className="rounded-lg border p-4" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer text-sm font-medium">{ex.routing} · {value ? value.default === 'direct' ? ex.directTarget : value.default === 'default' ? ex.defaultResource : value.default : ex.inherit}</summary>
-    {open && <div className="mt-4 space-y-4">
-      {settings.isError || (!id && servers.isError) ? <ErrorNotice error={settings.error ?? servers.error} retry={() => {void (id ? settings.refetch() : servers.refetch())}} />
-        : !data ? <Loading /> : !data.routing_supported ? <Notice>{ex.needsUpgrade}</Notice> : <>
-        <Label htmlFor={label}>{ex.defaultTarget}</Label>
-        <ChoiceSelect id={label} value={value?.default ?? inherit} options={[{value:inherit,label:ex.inherit},...choices(value?.default ?? 'direct')]}
-          onChange={target => onChange(target === inherit ? null : {default:target,rules:value?.rules ?? []})} />
-        {value && <>
-          <p className="text-sm text-muted-foreground">{ex.routeHint}</p>
-          {value.rules.map((step,i) => <fieldset key={i} className="space-y-3 rounded-md border p-3">
-            <legend>{ex.ruleNumber(i+1)}</legend>
-            <Label htmlFor={label + '-target-' + i}>{ex.ruleTarget}</Label>
-            <ChoiceSelect id={label + '-target-' + i} value={step.outbound} options={choices(step.outbound)}
-              onChange={outbound => updateRule(i,{...step,outbound})} />
-            <div className="flex flex-wrap gap-4">{(['ai','streaming'] as const).map(preset =>
-              <Label key={preset}><Checkbox checked={step.match.presets.includes(preset)} onCheckedChange={checked =>
-                updateRule(i,{...step,match:{...step.match,presets:checked ? [...step.match.presets,preset] : step.match.presets.filter(p => p !== preset)}})} />
-                {ex.presets[preset]}</Label>)}</div>
-            {(['domains','domain_suffixes'] as const).map(field => <div key={field} className="space-y-2">
-              <Label htmlFor={label + field + i}>{field === 'domains' ? ex.domains : ex.suffixes}</Label>
-              <Textarea id={label + field + i} rows={2} value={step.match[field].join('\n')} onChange={e =>
-                updateRule(i,{...step, match:{...step.match,[field]:e.target.value.split('\n')}})} />
-            </div>)}
-            <div className="flex gap-2"><Button type="button" variant="outline" disabled={i===0} onClick={() => {
-              const rules = [...value.rules]
-              rules.splice(i-1,0,...rules.splice(i,1))
-              onChange({...value,rules})
-            }}>{ex.moveUp}</Button>
-              <Button type="button" variant="outline" onClick={() => onChange({...value,rules:value.rules.filter((_,index) => index!==i)})}>{ex.removeRule}</Button></div>
-          </fieldset>)}
-          <Button type="button" variant="outline" disabled={value.rules.length>=32} onClick={() => onChange({...value,rules:[...value.rules,
-            {outbound:'direct',match:{presets:[],domains:[],domain_suffixes:[]}}]})}>{ex.addRule}</Button>
-        </>}
+  const selectedTargets = new Set([value.default, ...value.rules.map(r => r.target)])
+  const unavailable = [...(query.data?.servers ?? []), ...(query.data?.proxies ?? [])]
+    .filter(item => selectedTargets.has(item.target) && item.reason)
+  const singleRule = value.default === 'direct' && value.rules.length === 1 ? value.rules[0] : undefined
+  const simple = value.rules.length === 0 || !!singleRule
+  const selected = singleRule?.target ?? value.default
+  function select(target: ExitTarget) {
+    onChange(singleRule && target !== 'direct'
+      ? { ...value, default: 'direct', rules: [{ ...singleRule, target }] }
+      : { ...value, default: target, rules: [] })
+  }
+  function moveUp(index: number) {
+    const rules = value.rules.slice()
+    rules.splice(index - 1, 0, ...rules.splice(index, 1))
+    onChange({ ...value, rules })
+  }
+  return <fieldset className="space-y-4 rounded-lg border p-4">
+    <legend>{ex.routing}</legend>
+    {query.isError && <ErrorNotice error={query.error} retry={() => { void query.refetch() }} />}
+    {unavailable.map(item => <p key={item.target} className="text-sm">{item.name} · {item.via_unavailable ? ex.viaInvalid + ' · ' + ex.reasons[item.reason!] : ex.reasons[item.reason!]}</p>)}
+    {simple && !advanced && <>
+      <Label htmlFor={id}>{ex.target}</Label>
+      <ChoiceSelect id={id} value={String(selected)} options={[...choices(selected), { value: 'new', label: ex.add }]}
+        onChange={v => v === 'new' ? setCreating(true) : select(v as ExitTarget)} />
+      {selected !== 'direct' && <>
+        <Label htmlFor={id + 'scope'}>{ex.mode}</Label>
+        <ChoiceSelect id={id + 'scope'} value={singleRule ? 'matched' : 'all'}
+          options={[{ value: 'all', label: ex.all }, { value: 'matched', label: ex.onlyMatching }]}
+          onChange={v => onChange(v === 'all' ? { ...value, default: selected, rules: [] }
+            : { ...value, default: 'direct', rules: [{ match: initialMatch(), target: selected }] })} />
       </>}
-    </div>}
-  </details>
+      {singleRule && <MatchFields value={singleRule.match}
+        change={match => onChange({ ...value, default: 'direct', rules: [{ match, target: selected }] })} />}
+    </>}
+    {creating && <ProxyEditor serverID={serverID}
+      done={n => { select(`p:${n}`); setCreating(false) }} cancel={() => setCreating(false)} />}
+    <Label htmlFor={id + 'failure'}>{ex.failure}</Label>
+    <ChoiceSelect id={id + 'failure'} value={value.failure}
+      options={(['block', 'direct'] as const).map(f => ({ value: f, label: ex.failures[f] }))}
+      onChange={v => onChange({ ...value, failure: v as ExitFailure })} />
+    {value.failure === 'direct' && <p className="text-sm">{ex.fallbackHint}</p>}
+    <details className="space-y-3" open={advanced} onToggle={e => setAdvanced(e.currentTarget.open)}>
+      <summary className="cursor-pointer">{ex.advanced}</summary>
+      {advanced && <>
+        <p className="text-sm text-muted-foreground">{ex.routeHint}</p>
+        <Label htmlFor={id + 'default'}>{ex.unmatched}</Label>
+        <ChoiceSelect id={id + 'default'} value={String(value.default)} options={choices(value.default)}
+          onChange={v => onChange({ ...value, default: v as ExitTarget })} />
+        {value.rules.map((rule, index) => {
+          function replace(next: typeof rule) {
+            onChange({ ...value, rules: value.rules.map((r, i) => i === index ? next : r) })
+          }
+          return <fieldset key={index} className="space-y-3 rounded-md border p-3">
+            <legend>{ex.ruleNumber(index + 1)}</legend>
+            <ChoiceSelect aria-label={ex.ruleTarget} value={String(rule.target)} options={choices(rule.target)}
+              onChange={v => replace({ ...rule, target: v as ExitTarget })} />
+            <MatchFields value={rule.match} change={match => replace({ ...rule, match })} />
+            <Button type="button" variant="outline" disabled={index === 0} onClick={() => moveUp(index)}>{ex.moveUp}</Button>
+            <Button type="button" variant="outline"
+              onClick={() => onChange({ ...value, rules: value.rules.filter((_, i) => i !== index) })}>{ex.removeRule}</Button>
+          </fieldset>
+        })}
+        <Button type="button" variant="outline" disabled={value.rules.length >= 32}
+          onClick={() => onChange({ ...value, rules: [...value.rules, { target: 'direct', match: initialMatch() }] })}>{ex.addRule}</Button>
+      </>}
+    </details>
+  </fieldset>
 }

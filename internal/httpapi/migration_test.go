@@ -91,9 +91,8 @@ func TestMasterMigrationLifecycleOverHTTPS(t *testing.T) {
 	exitKey, err := exitlink.NewPassword()
 	must(err)
 	must(db.SetExitAddress(ctx, old, 1, "9.9.9.8"))
-	_, err = old.Exec(`INSERT INTO exit_links (entry_id,exit_id,port,password,mode,failure,rules)
-		VALUES (?,1,20010,?,'all','block','{}'),(1,?,20011,?,'split','direct','{"presets":["ai"]}')`,
-		original.ServerID, entryKey, original.ServerID, exitKey)
+	_, err = old.Exec(`INSERT INTO exit_links (entry_id,exit_id,port,password)
+ VALUES(?,1,20010,?),(1,?,20011,?)`, original.ServerID, entryKey, original.ServerID, exitKey)
 	must(err)
 	const insertUser = `INSERT INTO users (id,name,uuid,password,sub_token,created_at,all_servers,traffic_epoch) VALUES
 		(1,'alice','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','node-password','test-subscription-token',0,0,1)`
@@ -191,7 +190,7 @@ func TestMasterMigrationLifecycleOverHTTPS(t *testing.T) {
 	}
 	exits, err := db.ReadLocalExit(ctx, newReader)
 	must(err)
-	if exits.Outgoing == nil || exits.Outgoing.Password != exitKey || exits.Outgoing.Port != 20011 ||
+	if len(exits.Targets) != 1 || exits.Targets[0].Password != exitKey || exits.Targets[0].Port != 20011 ||
 		len(exits.Incoming) != 1 || exits.Incoming[0].Password != entryKey || exits.Incoming[0].Port != 20010 {
 		t.Fatal("migration lost private exit credentials or port allocations")
 	}
@@ -242,7 +241,7 @@ func TestMasterMigrationLifecycleOverHTTPS(t *testing.T) {
 	}
 	mirror, err := db.GetSetting(ctx, edge.Reader, db.AgentExit)
 	must(err)
-	if mirror.Outgoing == nil || mirror.Outgoing.Address != "9.9.9.9" || mirror.Outgoing.Password != entryKey || mirror.Outgoing.Version != 2 ||
+	if len(mirror.Targets) != 1 || mirror.Targets[0].Address != "9.9.9.9" || mirror.Targets[0].Password != entryKey || mirror.Targets[0].Version != 2 ||
 		len(mirror.Incoming) != 1 || mirror.Incoming[0].Source != "9.9.9.9" || mirror.Incoming[0].Password != exitKey ||
 		len(exitFirewall.plan.ExitPorts) != 1 || exitFirewall.plan.ExitPorts[0].Source != "9.9.9.9" {
 		t.Fatal("node did not reconcile both ends with the new primary address")

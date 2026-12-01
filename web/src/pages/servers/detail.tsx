@@ -12,7 +12,7 @@ import { zhCN as t } from '@/i18n/zh-CN'
 import { ServerStatusTab } from './status'
 import { ServerTrafficTab } from './traffic'
 import { ServerLogsTab } from './logs'
-import { ServerExitTab } from './exit'
+import { ServerExitTab } from './exits'
 
 function ServerDetail({ id }: { id: number }) {
   const query = useQuery(serverQuery(id))

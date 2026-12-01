@@ -107,7 +107,7 @@ describe('session and history routes', () => {
     await screen.findByRole('heading', { name: zhCN.pages.users })
     const nav = await screen.findByRole('navigation', { name: zhCN.app.navigation })
     expect(within(nav).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      zhCN.pages.home, zhCN.pages.servers, zhCN.pages.inbounds, zhCN.pages.users, zhCN.pages.rules, zhCN.pages.settings,
+      zhCN.pages.home, zhCN.pages.servers, zhCN.pages.inbounds, zhCN.exitServers.title, zhCN.pages.users, zhCN.pages.rules, zhCN.pages.settings,
     ])
   })
 

@@ -11,46 +11,53 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/acme"
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/rules"
 )
 
 const (
-	userQuota80     = "user_quota_80"
-	userQuota100    = "user_quota_100"
-	userExpiring    = "user_expiring"
-	userExpired     = "user_expired"
-	userStopped     = "user_stopped"
-	serverQuota80   = "server_quota_80"
-	serverQuota90   = "server_quota_90"
-	serverQuota100  = "server_quota_100"
-	certWarning     = "certificate_warning"
-	coreDown        = "core_down"
-	coreRecovered   = "core_recovered"
-	serverOffline   = "server_offline"
-	serverRecovered = "server_recovered"
-	exitDown        = "exit_down"
-	exitRecovered   = "exit_recovered"
+	userQuota80       = "user_quota_80"
+	userQuota100      = "user_quota_100"
+	userExpiring      = "user_expiring"
+	userExpired       = "user_expired"
+	userStopped       = "user_stopped"
+	serverQuota80     = "server_quota_80"
+	serverQuota90     = "server_quota_90"
+	serverQuota100    = "server_quota_100"
+	certWarning       = "certificate_warning"
+	coreDown          = "core_down"
+	coreRecovered     = "core_recovered"
+	serverOffline     = "server_offline"
+	serverRecovered   = "server_recovered"
+	targetUnavailable = "exit_target_unavailable"
+	targetRecovered   = "exit_target_recovered"
+	exitDown          = "exit_down"
+	exitRecovered     = "exit_recovered"
 )
 
 var eventTitles = map[string]string{
-	userQuota80:     "用户流量达到 80%",
-	userQuota100:    "用户流量达到 100%",
-	userExpiring:    "用户将在 3 天内到期",
-	userExpired:     "用户已到期",
-	userStopped:     "用户已自动停用",
-	serverQuota80:   "服务器流量达到 80%",
-	serverQuota90:   "服务器流量达到 90%",
-	serverQuota100:  "服务器流量达到 100%",
-	certWarning:     "面板证书续期失败",
-	coreDown:        "sing-box 未运行",
-	coreRecovered:   "sing-box 已恢复",
-	serverOffline:   "服务器离线",
-	serverRecovered: "服务器已恢复连接",
-	exitDown:        "出口链路不可用",
-	exitRecovered:   "出口链路已恢复",
+	userQuota80:       "用户流量达到 80%",
+	userQuota100:      "用户流量达到 100%",
+	userExpiring:      "用户将在 3 天内到期",
+	userExpired:       "用户已到期",
+	userStopped:       "用户已自动停用",
+	serverQuota80:     "服务器流量达到 80%",
+	serverQuota90:     "服务器流量达到 90%",
+	serverQuota100:    "服务器流量达到 100%",
+	certWarning:       "面板证书续期失败",
+	coreDown:          "sing-box 未运行",
+	coreRecovered:     "sing-box 已恢复",
+	serverOffline:     "服务器离线",
+	serverRecovered:   "服务器已恢复连接",
+	targetUnavailable: "出口目标不可用",
+	targetRecovered:   "出口目标已恢复",
+	exitDown:          "出口链路不可用",
+	exitRecovered:     "出口链路已恢复",
 }
 
 type Event struct {
+	target         exitlink.Target
+	incidentAt     int64
 	Key            string `json:"key"`
 	ServerID       int64  `json:"server_id"`
 	Kind           string `json:"kind"`
@@ -76,7 +83,7 @@ func (event Event) message() message {
 	var text strings.Builder
 	fmt.Fprintf(&text, "服务器：%s\n", address)
 	if event.Kind == exitDown {
-		text.WriteString("请在入口服务器的「出口」标签查看当前故障策略，检查两台服务器、云安全组和公网 IP。\n")
+		text.WriteString("请在入站编辑器查看故障策略，检查两台服务器、云安全组和公网 IP。\n")
 	}
 	if event.Username != "" {
 		fmt.Fprintf(&text, "用户：%s\n", event.Username)
@@ -131,21 +138,25 @@ func recorder(ctx context.Context, tx *sql.Tx, now time.Time) (eventRecorder, er
 }
 
 func (r eventRecorder) record(ctx context.Context, event Event) (bool, error) {
-	if !r.cfg.Events[event.Kind] {
+	enabled := r.cfg.Events[event.Kind]
+	if !enabled && event.Kind != targetUnavailable && event.Kind != targetRecovered {
 		return false, nil
 	}
 	key := eventDigest(event.Key)
 	now := r.now.Unix()
 	result, err := r.tx.ExecContext(ctx, `INSERT INTO alert_events
-		(event_key,server_id,kind,address,username,used,limit_bytes,threshold,deadline,created_at,offline_seconds)
-	VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING`, key, r.serverID, event.Kind, r.address,
-		event.Username, event.Used, event.Limit, event.Threshold, event.Deadline, now, event.OfflineSeconds)
+		(event_key,server_id,kind,address,username,used,limit_bytes,threshold,deadline,created_at,offline_seconds,target,incident_at)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,nullif(?,''),nullif(?,0)) ON CONFLICT(event_key) DO NOTHING`, key, r.serverID, event.Kind, r.address,
+		event.Username, event.Used, event.Limit, event.Threshold, event.Deadline, now, event.OfflineSeconds, event.target, event.incidentAt)
 	if err != nil {
 		return false, fmt.Errorf("record alert: %w", err)
 	}
 	inserted, err := result.RowsAffected()
 	if err != nil || inserted == 0 {
 		return false, err
+	}
+	if !enabled {
+		return true, nil
 	}
 	for _, channel := range channels {
 		if cfg := r.channels[channel]; cfg.Enabled && channelReady(channel, cfg) {
@@ -284,8 +295,18 @@ func (s *Service) ServerAvailability(ctx context.Context, tx *sql.Tx, id int64, 
 	return err
 }
 
-func (r eventRecorder) coreEvent(ctx context.Context, running bool) error {
-	state, err := db.GetSetting(ctx, r.tx, db.AlertCore)
+// NodeCoreSample records the reporting server's core incident in its heartbeat transaction.
+func (s *Service) NodeCoreSample(ctx context.Context, tx *sql.Tx, id int64, address string, now time.Time, running bool) error {
+	r, err := recorder(ctx, tx, now)
+	if err != nil {
+		return err
+	}
+	r.serverID, r.address = id, address
+	return r.coreEvent(ctx, db.NodeAlertCore(id), running)
+}
+
+func (r eventRecorder) coreEvent(ctx context.Context, key db.SettingKey[db.CoreAlertState], running bool) error {
+	state, err := db.GetSetting(ctx, r.tx, key)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -310,32 +331,44 @@ func (r eventRecorder) coreEvent(ctx context.Context, running bool) error {
 	if state == before {
 		return nil
 	}
-	return db.SetSetting(ctx, r.tx, db.AlertCore, state)
+	return db.SetSetting(ctx, r.tx, key, state)
+}
+
+func RecordTargetState(ctx context.Context, tx *sql.Tx, entry int64, t exitlink.Target, incident int64, recovered bool) error {
+	r, err := recorder(ctx, tx, time.Now())
+	if err != nil {
+		return err
+	}
+	r.serverID = entry
+	r.address = string(t)
+	kind := targetUnavailable
+	if recovered {
+		kind = targetRecovered
+	}
+	_, err = r.record(ctx, Event{Kind: kind, Key: fmt.Sprintf("%s/%d/%s/%d", kind, entry, t, incident), target: t, incidentAt: incident})
+	return err
 }
 
 // ExitAvailability uses the alert outbox for a confirmed fault and recovery.
 // Address identifies the exit, and ServerID identifies the affected entry.
-func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID, linkID int64, address string, incident, now time.Time, recovered bool) error {
+func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID int64, target exitlink.Target, address string, incident, now time.Time, recovered bool) error {
 	r, err := recorder(ctx, tx, now)
 	if err != nil || !r.cfg.Events[exitDown] {
 		return err
 	}
 	r.serverID, r.address = entryID, address
-	suffix := ""
-	if linkID != 0 {
-		suffix = fmt.Sprintf("/outbound/%d", linkID)
-	}
+	suffix := "/target/" + string(target)
 	key := r.serverKey(exitDown, incident.Unix()) + suffix
-	event := Event{Key: key, Kind: exitDown}
+	event := Event{Key: key, Kind: exitDown, target: target, incidentAt: incident.Unix()}
 	if recovered {
 		var alerted bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM alert_events WHERE event_key=?)", eventDigest(key)).Scan(&alerted); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM alert_events WHERE kind='exit_down' AND server_id=? AND target=? AND incident_at=?)", entryID, target, incident.Unix()).Scan(&alerted); err != nil {
 			return fmt.Errorf("find matching exit fault alert: %w", err)
 		}
 		if !alerted {
 			return nil
 		}
-		event = Event{Key: r.serverKey(exitRecovered, incident.Unix()) + suffix, Kind: exitRecovered}
+		event = Event{Key: r.serverKey(exitRecovered, incident.Unix()) + suffix, Kind: exitRecovered, target: target, incidentAt: incident.Unix()}
 	}
 	_, err = r.record(ctx, event)
 	return err
@@ -372,7 +405,7 @@ func (s *Service) evaluate(ctx context.Context, now time.Time) error {
 		}
 	}
 	if s.opts.CoreRunning != nil {
-		if err := r.coreEvent(ctx, running); err != nil {
+		if err := r.coreEvent(ctx, db.AlertCore, running); err != nil {
 			return err
 		}
 	}

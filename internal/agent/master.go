@@ -19,8 +19,8 @@ import (
 	"unicode"
 
 	"github.com/revfanc/boxpanel/internal/auth"
-	"github.com/revfanc/boxpanel/internal/db"
-	"github.com/revfanc/boxpanel/internal/reality"
+	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
 
@@ -50,7 +50,9 @@ type Master struct {
 	// to apply. It shares the transaction and deduplication with local stops.
 	OnStopped          func(context.Context, *sql.Tx, int64, string, time.Time) error
 	OnAvailability     func(ctx context.Context, tx *sql.Tx, id int64, address string, lastSeen, now time.Time, recovered bool) error
-	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id, linkID int64, address string, incident, now time.Time, recovered bool) error
+	OnCoreSample       func(ctx context.Context, tx *sql.Tx, id int64, address string, now time.Time, running bool) error
+	ExitApplier        exitservice.Applier
+	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id int64, target exitlink.Target, address string, incident, now time.Time, recovered bool) error
 	Logger             *slog.Logger
 	writer, reader     *sql.DB
 	now                func() time.Time
@@ -176,39 +178,7 @@ func ValidMetadata(value string, maxBytes int) bool {
 var ErrRegistration = errors.New("invalid agent registration metadata")
 var ErrPublicIP = errors.New("节点需要公网 IP；位于 NAT 后请用 --public-ip 指定")
 
-// Special-purpose ranges not already excluded by reality.PublicIP. IPv6 node
-// addresses must be in the global unicast allocation and outside special use.
-var specialNodeRanges = [...]netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-}
-
-var globalNodeIPv6 = netip.MustParsePrefix("2000::/3")
-
-func ValidPublicIP(ip netip.Addr) bool {
-	if ip.Zone() != "" {
-		return false
-	}
-	ip = ip.Unmap()
-	if !reality.PublicIP(ip) || ip.Is6() && !globalNodeIPv6.Contains(ip) {
-		return false
-	}
-	for _, prefix := range specialNodeRanges {
-		if prefix.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
+func ValidPublicIP(ip netip.Addr) bool { return exitlink.ValidPublicIP(ip) }
 
 func (m *Master) Register(ctx context.Context, in Registration, peer string) (Identity, error) {
 	if decodeBytes(in.Token, 32) == nil || decodeBytes(in.PublicKey, ed25519.PublicKeySize) == nil {
@@ -385,9 +355,10 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	now := m.now()
 	var status, address string
 	var lastSeen sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT status,public_host,last_seen_at,coalesce(json_extract(alert_preferences,'$.interface'),''),
+	var lastCoreActive sql.NullBool
+	err = tx.QueryRowContext(ctx, `SELECT status,public_host,last_seen_at,singbox_active,coalesce(json_extract(alert_preferences,'$.interface'),''),
 		(SELECT version FROM servers WHERE is_local=1),auto_upgrade FROM servers WHERE `+agentIdentity, identity.id, identity.publicKey).
-		Scan(&status, &address, &lastSeen, &reply.Interface, &reply.Version, &reply.AutoUpgrade)
+		Scan(&status, &address, &lastSeen, &lastCoreActive, &reply.Interface, &reply.Version, &reply.AutoUpgrade)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reply, ErrUnauthorized
 	}
@@ -419,6 +390,11 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 			return reply, err
 		}
 	}
+	if m.OnCoreSample != nil && (!in.SingboxActive || (lastCoreActive.Valid && !lastCoreActive.Bool)) {
+		if err := m.OnCoreSample(ctx, tx, identity.id, address, now, in.SingboxActive); err != nil {
+			return reply, err
+		}
+	}
 	var names *string
 	if in.Interfaces != nil {
 		encoded, err := json.Marshal(in.Interfaces)
@@ -439,7 +415,7 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 		desired_generation=desired_generation+CASE WHEN protocol<? AND ? AND exit_used=1 THEN 1 ELSE 0 END,
 		protocol=?,interfaces=coalesce(?,interfaces),monitoring=?,applied_generation=coalesce(?,applied_generation),sync_error=CASE WHEN ? IS NULL THEN sync_error ELSE ? END
 		WHERE id=? RETURNING desired_generation`, now.Unix(), now.Unix(), in.Version, in.SingboxActive, in.Uptime,
-		ExitProtocol, in.Protocol >= ExitProtocol, max(1, in.Protocol), names, monitoring,
+		ExitTargetProtocol, in.Protocol >= ExitTargetProtocol, max(1, in.Protocol), names, monitoring,
 		in.AppliedGeneration, in.AppliedGeneration, in.SyncError, identity.id).Scan(&reply.DesiredGeneration)
 	if err != nil {
 		return reply, fmt.Errorf("record agent heartbeat: %w", err)
@@ -450,7 +426,7 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	if err := recordRestartResult(ctx, tx, identity.id, in.RestartResult); err != nil {
 		return reply, err
 	}
-	if in.Protocol >= ExitProtocol {
+	if in.Protocol >= ExitTargetProtocol {
 		if err := m.recordExitReport(ctx, tx, identity.id, in.Exit, now); err != nil {
 			return reply, err
 		}
@@ -463,24 +439,28 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	if err := tx.Commit(); err != nil {
 		return reply, fmt.Errorf("commit agent heartbeat: %w", err)
 	}
+	// A heartbeat may change protocol eligibility or retry a pending config change.
+	if err := m.reconcileExitState(ctx); err != nil {
+		return reply, err
+	}
 	if monitoring != nil && in.Protocol >= MinNodeProtocol {
 		reply.LogRequest = m.logRequest(identity.id)
 	}
-	if in.Protocol >= ExternalProxyProtocol {
+	if in.Protocol >= ExitTargetProtocol {
 		reply.ProxyTest = m.proxyCommand(identity.id)
 	}
 	return reply, nil
 }
 
-func (m *Master) Remove(ctx context.Context, id int64) error {
-	if err := m.RemoveServer(ctx, m.writer, id); err != nil {
-		return err
+func (m *Master) Remove(ctx context.Context, id int64, applier exitservice.Applier) error {
+	_, err := exitservice.Change(ctx, m.writer, func(ctx context.Context, tx *sql.Tx) error { return m.RemoveServer(ctx, tx, id) }, applier)
+	if err == nil {
+		m.ForgetRemovedLogs(id)
 	}
-	m.ForgetRemovedLogs(id)
-	return nil
+	return err
 }
 
-func (m *Master) RemoveServer(ctx context.Context, q db.SettingsDB, id int64) error {
+func (m *Master) RemoveServer(ctx context.Context, q *sql.Tx, id int64) error {
 	result, err := q.ExecContext(ctx, `UPDATE servers SET status='removed',
 		exit_cleanup_key=CASE WHEN exit_used=1 THEN agent_public_key ELSE NULL END,
 		agent_public_key=NULL,updated_at=? WHERE id=? AND is_local=0 AND status<>'removed'`, m.now().Unix(), id)
@@ -494,7 +474,7 @@ func (m *Master) RemoveServer(ctx context.Context, q db.SettingsDB, id int64) er
 	if n == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return exitservice.RemoveServer(ctx, q, id)
 }
 
 func (m *Master) ForgetRemovedLogs(id int64) {
@@ -542,6 +522,15 @@ func (m *Master) MarkOffline(ctx context.Context) error {
 		return fmt.Errorf("commit offline agents: %w", err)
 	}
 	return nil
+}
+
+func (m *Master) reconcileExitState(ctx context.Context) error {
+	var pending bool
+	if err := m.reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_instance_state v JOIN exit_links l ON l.id=v.id WHERE v.reason<>l.unavailable)").Scan(&pending); err != nil || !pending {
+		return err
+	}
+	_, err := exitservice.Change(ctx, m.writer, exitservice.ReconcileState, m.ExitApplier)
+	return err
 }
 
 func (m *Master) Run(ctx context.Context, logger *slog.Logger) {

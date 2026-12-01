@@ -32,6 +32,15 @@ func (m *Master) RecordInterfaceSamples(ctx context.Context, identity authentica
 	if err := requireNodeProtocol(ctx, tx, identity); err != nil {
 		return err
 	}
+	if len(report.Routes) > 0 {
+		var protocol int
+		if err := tx.QueryRowContext(ctx, "SELECT protocol FROM servers WHERE id=?", identity.id).Scan(&protocol); err != nil {
+			return err
+		}
+		if protocol < ExitTargetProtocol {
+			return ErrAgentUpgradeRequired
+		}
+	}
 	if err := storeRouteReport(ctx, tx, identity.id, now, report.Routes); err != nil {
 		return err
 	}

@@ -15,3 +15,5 @@ export const UserDetailPage = lazy(() => import('@/pages/users/detail').then((pa
 export const RulesPage = lazy(() => import('@/pages/rules').then((page) => ({ default: page.RulesPage })))
 
 export const SetupPage = lazy(() => import('@/pages/setup').then((page) => ({ default: page.SetupPage })))
+
+export const ProxiesPage = lazy(() => import('@/pages/proxies').then(page => ({default:page.ProxiesPage})))

@@ -10,20 +10,25 @@ import (
 
 type inboundRoute struct {
 	match    routeRule
-	outbound *exitlink.Outbound // nil blocks a missing or unavailable target
+	outbound *exitlink.Instance // nil blocks a missing or unavailable target
 }
 
 // Compile matches once per snapshot. Multiple users and inbounds share the
 // same preset data and each user needs only one socket mark per destination.
 func compileInboundRoutes(cfg *config, s Snapshot, inbounds []Inbound) ([]inboundRoute, error) {
-	for _, out := range s.Exit.Named {
-		if !exitlink.ValidOutboundName(out.Name) {
-			return nil, fmt.Errorf("invalid outbound name")
-		}
-		if err := out.Normalize(); err != nil {
+	seen := map[exitlink.Target]bool{}
+	for _, out := range s.Exit.Targets {
+		if err := out.Validate(); err != nil {
 			return nil, err
 		}
-		cfg.Outbounds = append(cfg.Outbounds, exitOutbound(out, out.ProbeTag(), 0))
+		via := s.Exit.Instance(out.Via)
+		if seen[out.Target] || out.Via != "" && (via == nil || via.Kind != "server") {
+			return nil, fmt.Errorf("invalid outbound dependency")
+		}
+		seen[out.Target] = true
+		if !out.Unavailable && (via == nil || !via.Unavailable) {
+			appendExitOutbound(cfg, s.Exit, out, out.ProbeTag(), 0)
+		}
 	}
 	presets := make(map[string]bool)
 	var routes []inboundRoute
@@ -39,7 +44,7 @@ func compileInboundRoutes(cfg *config, s Snapshot, inbounds []Inbound) ([]inboun
 		// A direct match must fall through to the normal local resolve and
 		// private-address checks. Exclude it from subsequent outbound rules.
 		var directMatches []routeRule
-		steps := append(policy.Rules, exitlink.RouteStep{Outbound: policy.Default})
+		steps := append(policy.Rules, exitlink.RouteStep{Target: policy.Default})
 		for i, step := range steps {
 			match := routeRule{}
 			conditional := i < len(policy.Rules)
@@ -50,18 +55,8 @@ func compileInboundRoutes(cfg *config, s Snapshot, inbounds []Inbound) ([]inboun
 					return nil, err
 				}
 			}
-			out := s.Exit.OutboundNamed(step.Outbound)
-			direct := step.Outbound == exitlink.DirectTarget
-			if out != nil {
-				probe := s.NamedProbes[out.ID]
-				if step.Outbound == exitlink.DefaultTarget {
-					probe = s.ExitProbe
-				}
-				if probe.DownFor(out.Revision) {
-					direct = out.Failure == exitlink.Fallback
-					out = nil
-				}
-			}
+			target, out := outcome(s, step.Target, policy.Failure)
+			direct := out == nil && target != ""
 			if direct {
 				if conditional {
 					match.Invert = true
@@ -114,16 +109,16 @@ func inboundDestination(cfg *config, s Snapshot, match exitlink.Rules, loaded ma
 	return routeRule{Type: "logical", Mode: "or", Rules: items}, nil
 }
 
-func addInboundUserRoutes(cfg *config, routes []inboundRoute, user User, mark uint32) {
-	emitted := map[int64]bool{}
+func addInboundUserRoutes(cfg *config, exits exitlink.Configuration, routes []inboundRoute, user User, mark uint32) {
+	emitted := map[exitlink.Target]bool{}
 	for _, route := range routes {
 		match := route.match
 		match.Rules = append(slices.Clone(match.Rules), routeRule{AuthUser: []string{user.Name}})
 		if out := route.outbound; out != nil {
-			tag := "bp-route-" + strconv.FormatInt(out.ID, 10) + "-u" + strconv.FormatInt(user.ID, 10)
-			if !emitted[out.ID] {
-				cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
-				emitted[out.ID] = true
+			tag := "bp-route-" + string(out.Target) + "-u" + strconv.FormatInt(user.ID, 10)
+			if !emitted[out.Target] {
+				appendExitOutbound(cfg, exits, *out, tag, mark)
+				emitted[out.Target] = true
 			}
 			match.Action, match.Outbound = "route", tag
 		} else {

@@ -154,21 +154,22 @@ it('moves an inbound without sending its old Short IDs', async () => {
   })
 })
 
-it('saves an ordered inbound rule and a separate default outbound', async () => {
-  const ex = t.exitServers
-  const fetch = mockAPI({
-    '/servers/1/exit': () => Response.json({routing_supported:true, outbounds:['media']}),
-    'PUT /inbounds/1': () => Response.json(inbound),
+it('stores the proxy target and the matched traffic scope', async () => {
+  const ex=t.exitServers
+  const fetch=mockAPI({
+    '/exit-targets?server_id=1':()=>Response.json({direct:'direct',servers:[],proxies:[{target:'p:31',name:'media'}]}),
+    'PUT /inbounds/1':()=>Response.json(inbound),
   })
-  const { user } = mountPage(<EditInboundPage />, '/inbounds/1', '/inbounds/:id')
-  await user.click(await screen.findByText(new RegExp(ex.routing)))
-  await user.click(await screen.findByRole('combobox',{name:ex.defaultTarget}))
-  await user.click(await screen.findByRole('option',{name:ex.directTarget}))
-  await user.click(screen.getByRole('button',{name:ex.addRule}))
-  await user.click(screen.getByRole('combobox',{name:ex.ruleTarget}))
+  const {user}=mountPage(<EditInboundPage/>, '/inbounds/1','/inbounds/:id')
+  await user.click(await screen.findByRole('combobox',{name:ex.target}))
   await user.click(await screen.findByRole('option',{name:'media'}))
-  await user.type(screen.getByLabelText(ex.domains),'api.example.org')
-  await user.click(screen.getByRole('button',{name:t.common.save}))
-  await waitFor(() => expect(JSON.parse(String(fetch.mock.calls.find(([,init]) => init?.method === 'PUT')?.[1]?.body)).route_policy)
-    .toEqual({default:'direct',rules:[{outbound:'media',match:{presets:[],domains:['api.example.org'],domain_suffixes:[]}}]}))
+  await user.click(screen.getByRole('combobox',{name:ex.mode}))
+  await user.click(await screen.findByRole('option',{name:ex.onlyMatching}))
+  await user.type(screen.getByRole('textbox',{name:ex.domains}),'api.example.org')
+  await user.click(screen.getByRole('combobox', { name: ex.failure }))
+  await user.click(await screen.findByRole('option', { name: ex.failures.direct }))
+  expect(screen.getByText(ex.fallbackHint)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: t.common.save }))
+  await waitFor(()=>expect(JSON.parse(String(fetch.mock.calls.find(([,init])=>init?.method==='PUT')?.[1]?.body)).route_policy)
+    .toEqual({default:'direct',failure:'direct',rules:[{target:'p:31',match:{presets:['ai','streaming'],domains:['api.example.org'],domain_suffixes:[]}}]}))
 })
