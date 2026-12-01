@@ -1,4 +1,4 @@
-package outbound
+package exitservice
 
 import (
 	"context"
@@ -19,7 +19,7 @@ type Applier interface {
 func Change(ctx context.Context, conn *sql.DB, mutate singbox.Mutation, applier Applier) (bool, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("begin outbound change: %w", err)
+		return false, fmt.Errorf("begin exit change: %w", err)
 	}
 	defer tx.Rollback()
 	local, err := db.LocalServerID(ctx, tx)
@@ -39,12 +39,12 @@ func Change(ctx context.Context, conn *sql.DB, mutate singbox.Mutation, applier 
 	}
 	if reflect.DeepEqual(before, after) {
 		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf("commit outbound change: %w", err)
+			return false, fmt.Errorf("commit exit change: %w", err)
 		}
 		return false, nil
 	}
 	if err := tx.Rollback(); err != nil {
-		return false, fmt.Errorf("rollback outbound preview: %w", err)
+		return false, fmt.Errorf("rollback exit preview: %w", err)
 	}
 	if applier == nil {
 		return false, singbox.ErrUnsupported

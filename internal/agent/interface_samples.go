@@ -37,7 +37,7 @@ func (m *Master) RecordInterfaceSamples(ctx context.Context, identity authentica
 		if err := tx.QueryRowContext(ctx, "SELECT protocol FROM servers WHERE id=?", identity.id).Scan(&protocol); err != nil {
 			return err
 		}
-		if protocol < GlobalOutboundProtocol {
+		if protocol < ExitTargetProtocol {
 			return ErrAgentUpgradeRequired
 		}
 	}

@@ -11,60 +11,64 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/acme"
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/rules"
 )
 
 const (
-	userQuota80     = "user_quota_80"
-	userQuota100    = "user_quota_100"
-	userExpiring    = "user_expiring"
-	userExpired     = "user_expired"
-	userStopped     = "user_stopped"
-	serverQuota80   = "server_quota_80"
-	serverQuota90   = "server_quota_90"
-	serverQuota100  = "server_quota_100"
-	certWarning     = "certificate_warning"
-	coreDown        = "core_down"
-	coreRecovered   = "core_recovered"
-	serverOffline   = "server_offline"
-	serverRecovered = "server_recovered"
-	outboundRemoved = "outbound_removed"
-	exitDown        = "exit_down"
-	exitRecovered   = "exit_recovered"
+	userQuota80       = "user_quota_80"
+	userQuota100      = "user_quota_100"
+	userExpiring      = "user_expiring"
+	userExpired       = "user_expired"
+	userStopped       = "user_stopped"
+	serverQuota80     = "server_quota_80"
+	serverQuota90     = "server_quota_90"
+	serverQuota100    = "server_quota_100"
+	certWarning       = "certificate_warning"
+	coreDown          = "core_down"
+	coreRecovered     = "core_recovered"
+	serverOffline     = "server_offline"
+	serverRecovered   = "server_recovered"
+	targetUnavailable = "exit_target_unavailable"
+	targetRecovered   = "exit_target_recovered"
+	exitDown          = "exit_down"
+	exitRecovered     = "exit_recovered"
 )
 
 var eventTitles = map[string]string{
-	userQuota80:     "用户流量达到 80%",
-	userQuota100:    "用户流量达到 100%",
-	userExpiring:    "用户将在 3 天内到期",
-	userExpired:     "用户已到期",
-	userStopped:     "用户已自动停用",
-	serverQuota80:   "服务器流量达到 80%",
-	serverQuota90:   "服务器流量达到 90%",
-	serverQuota100:  "服务器流量达到 100%",
-	certWarning:     "面板证书续期失败",
-	coreDown:        "sing-box 未运行",
-	coreRecovered:   "sing-box 已恢复",
-	serverOffline:   "服务器离线",
-	serverRecovered: "服务器已恢复连接",
-	outboundRemoved: "托管出口已移除",
-	exitDown:        "出口链路不可用",
-	exitRecovered:   "出口链路已恢复",
+	userQuota80:       "用户流量达到 80%",
+	userQuota100:      "用户流量达到 100%",
+	userExpiring:      "用户将在 3 天内到期",
+	userExpired:       "用户已到期",
+	userStopped:       "用户已自动停用",
+	serverQuota80:     "服务器流量达到 80%",
+	serverQuota90:     "服务器流量达到 90%",
+	serverQuota100:    "服务器流量达到 100%",
+	certWarning:       "面板证书续期失败",
+	coreDown:          "sing-box 未运行",
+	coreRecovered:     "sing-box 已恢复",
+	serverOffline:     "服务器离线",
+	serverRecovered:   "服务器已恢复连接",
+	targetUnavailable: "出口目标不可用",
+	targetRecovered:   "出口目标已恢复",
+	exitDown:          "出口链路不可用",
+	exitRecovered:     "出口链路已恢复",
 }
 
 type Event struct {
-	outboundID, incidentAt int64
-	Key                    string `json:"key"`
-	ServerID               int64  `json:"server_id"`
-	Kind                   string `json:"kind"`
-	Address                string `json:"address"`
-	Username               string `json:"username,omitempty"`
-	Used                   int64  `json:"used"`
-	Limit                  int64  `json:"limit"`
-	Threshold              int    `json:"threshold,omitempty"`
-	Deadline               int64  `json:"deadline,omitempty"`
-	CreatedAt              int64  `json:"created_at"`
-	OfflineSeconds         int64  `json:"offline_seconds,omitempty"`
+	target         exitlink.Target
+	incidentAt     int64
+	Key            string `json:"key"`
+	ServerID       int64  `json:"server_id"`
+	Kind           string `json:"kind"`
+	Address        string `json:"address"`
+	Username       string `json:"username,omitempty"`
+	Used           int64  `json:"used"`
+	Limit          int64  `json:"limit"`
+	Threshold      int    `json:"threshold,omitempty"`
+	Deadline       int64  `json:"deadline,omitempty"`
+	CreatedAt      int64  `json:"created_at"`
+	OfflineSeconds int64  `json:"offline_seconds,omitempty"`
 }
 
 func (event Event) message() message {
@@ -77,13 +81,9 @@ func (event Event) message() message {
 		address = "本机"
 	}
 	var text strings.Builder
-	if event.Kind == outboundRemoved {
-		fmt.Fprintf(&text, "出站：%s\n请检查引用此出站的入站；对应流量已改为直连。\n", address)
-	} else {
-		fmt.Fprintf(&text, "服务器：%s\n", address)
-	}
+	fmt.Fprintf(&text, "服务器：%s\n", address)
 	if event.Kind == exitDown {
-		text.WriteString("请在「出站」页查看当前故障策略，检查两台服务器、云安全组和公网 IP。\n")
+		text.WriteString("请在入站编辑器查看故障策略，检查两台服务器、云安全组和公网 IP。\n")
 	}
 	if event.Username != "" {
 		fmt.Fprintf(&text, "用户：%s\n", event.Username)
@@ -139,15 +139,15 @@ func recorder(ctx context.Context, tx *sql.Tx, now time.Time) (eventRecorder, er
 
 func (r eventRecorder) record(ctx context.Context, event Event) (bool, error) {
 	enabled := r.cfg.Events[event.Kind]
-	if !enabled && event.Kind != outboundRemoved {
+	if !enabled && event.Kind != targetUnavailable && event.Kind != targetRecovered {
 		return false, nil
 	}
 	key := eventDigest(event.Key)
 	now := r.now.Unix()
 	result, err := r.tx.ExecContext(ctx, `INSERT INTO alert_events
-		(event_key,server_id,kind,address,username,used,limit_bytes,threshold,deadline,created_at,offline_seconds,outbound_id,incident_at)
-	VALUES(?,?,?,?,?,?,?,?,?,?,?,nullif(?,0),nullif(?,0)) ON CONFLICT(event_key) DO NOTHING`, key, r.serverID, event.Kind, r.address,
-		event.Username, event.Used, event.Limit, event.Threshold, event.Deadline, now, event.OfflineSeconds, event.outboundID, event.incidentAt)
+		(event_key,server_id,kind,address,username,used,limit_bytes,threshold,deadline,created_at,offline_seconds,target,incident_at)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,nullif(?,''),nullif(?,0)) ON CONFLICT(event_key) DO NOTHING`, key, r.serverID, event.Kind, r.address,
+		event.Username, event.Used, event.Limit, event.Threshold, event.Deadline, now, event.OfflineSeconds, event.target, event.incidentAt)
 	if err != nil {
 		return false, fmt.Errorf("record alert: %w", err)
 	}
@@ -324,38 +324,41 @@ func (r eventRecorder) coreEvent(ctx context.Context, running bool) error {
 	return db.SetSetting(ctx, r.tx, db.AlertCore, state)
 }
 
-// RecordOutboundRemoval keeps a panel event even when its external notifications
-// are muted. It commits in the same transaction as conversion of affected routes.
-func RecordOutboundRemoval(ctx context.Context, tx *sql.Tx, server, id int64, name string) error {
+func RecordTargetState(ctx context.Context, tx *sql.Tx, entry int64, t exitlink.Target, incident int64, recovered bool) error {
 	r, err := recorder(ctx, tx, time.Now())
 	if err != nil {
 		return err
 	}
-	r.serverID, r.address = server, name
-	_, err = r.record(ctx, Event{Key: fmt.Sprintf("outbound_removed:%d", id), Kind: outboundRemoved})
+	r.serverID = entry
+	r.address = string(t)
+	kind := targetUnavailable
+	if recovered {
+		kind = targetRecovered
+	}
+	_, err = r.record(ctx, Event{Kind: kind, Key: fmt.Sprintf("%s/%d/%s/%d", kind, entry, t, incident), target: t, incidentAt: incident})
 	return err
 }
 
 // ExitAvailability uses the alert outbox for a confirmed fault and recovery.
 // Address identifies the exit, and ServerID identifies the affected entry.
-func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID, outboundID int64, address string, incident, now time.Time, recovered bool) error {
+func (s *Service) ExitAvailability(ctx context.Context, tx *sql.Tx, entryID int64, target exitlink.Target, address string, incident, now time.Time, recovered bool) error {
 	r, err := recorder(ctx, tx, now)
 	if err != nil || !r.cfg.Events[exitDown] {
 		return err
 	}
 	r.serverID, r.address = entryID, address
-	suffix := fmt.Sprintf("/outbound/%d", outboundID)
+	suffix := "/target/" + string(target)
 	key := r.serverKey(exitDown, incident.Unix()) + suffix
-	event := Event{Key: key, Kind: exitDown, outboundID: outboundID, incidentAt: incident.Unix()}
+	event := Event{Key: key, Kind: exitDown, target: target, incidentAt: incident.Unix()}
 	if recovered {
 		var alerted bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM alert_events WHERE kind='exit_down' AND server_id=? AND outbound_id=? AND incident_at=?)", entryID, outboundID, incident.Unix()).Scan(&alerted); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM alert_events WHERE kind='exit_down' AND server_id=? AND target=? AND incident_at=?)", entryID, target, incident.Unix()).Scan(&alerted); err != nil {
 			return fmt.Errorf("find matching exit fault alert: %w", err)
 		}
 		if !alerted {
 			return nil
 		}
-		event = Event{Key: r.serverKey(exitRecovered, incident.Unix()) + suffix, Kind: exitRecovered, outboundID: outboundID, incidentAt: incident.Unix()}
+		event = Event{Key: r.serverKey(exitRecovered, incident.Unix()) + suffix, Kind: exitRecovered, target: target, incidentAt: incident.Unix()}
 	}
 	_, err = r.record(ctx, event)
 	return err

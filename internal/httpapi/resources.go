@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/revfanc/boxpanel/internal/outbound"
+	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
@@ -31,10 +31,10 @@ func conflict(code, field, hint string) error { return &resourceError{409, code,
 
 func (a *api) resourceError(w http.ResponseWriter, err error) {
 	var e *resourceError
-	var oe *outbound.Error
+	var oe *exitservice.Error
 	switch {
 	case errors.As(err, &oe):
-		writeJSON(w, oe.Status, map[string]any{"error": map[string]any{"code": oe.Code, "message": "出站操作失败", "hint": oe.Hint, "inbounds": oe.Inbounds, "outbounds": oe.Outbounds}})
+		writeJSON(w, oe.Status, map[string]any{"error": map[string]any{"code": oe.Code, "message": "出口操作失败", "hint": oe.Hint, "inbounds": oe.Inbounds}})
 	case errors.As(err, &e):
 		message := "参数校验失败"
 		if e.status == 409 {

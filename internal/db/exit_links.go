@@ -63,30 +63,33 @@ func LocalExitConfig(ctx context.Context, q *sql.Tx, local int64) (exitlink.Conf
 
 func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Configuration, error) {
 	var config exitlink.Configuration
-	rows, err := q.QueryContext(ctx, `SELECT l.id,l.outbound_id,l.revision,l.entry_id,l.port,l.password,o.kind,o.failure,coalesce(o.via_id,0),
- entry.exit_address,coalesce(target.exit_address,''),o.external_proxy FROM exit_links l JOIN outbounds o ON o.id=l.outbound_id
- JOIN servers entry ON entry.id=l.entry_id LEFT JOIN servers target ON target.id=l.exit_id
- WHERE l.entry_id=? OR l.exit_id=? ORDER BY o.id,l.id`, id, id)
+	rows, err := q.QueryContext(ctx, `SELECT l.id,l.target,l.revision,l.entry_id,l.port,l.password,
+ coalesce(json_extract(p.proxy,'$.type'),'server'),coalesce('s:'||p.via_server_id,''),entry.exit_address,
+ coalesce(s.exit_address,''),p.proxy,(l.unavailable<>'' OR state.reason<>'') FROM exit_links l JOIN exit_instance_state state ON state.id=l.id LEFT JOIN proxies p ON p.id=l.proxy_id
+ JOIN servers entry ON entry.id=l.entry_id LEFT JOIN servers s ON s.id=l.exit_id
+ WHERE l.entry_id=? OR l.exit_id=? ORDER BY l.target,l.id`, id, id)
 	if err != nil {
-		return config, fmt.Errorf("read outbound instances: %w", err)
+		return config, fmt.Errorf("read exit instances: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var out exitlink.Instance
-		var link, entryID int64
+		var link, entry int64
 		var source string
 		var proxy sql.NullString
-		if err := rows.Scan(&link, &out.ID, &out.Version, &entryID, &out.Port, &out.Password, &out.Kind, &out.Failure, &out.Via, &source, &out.Address, &proxy); err != nil {
+		if err := rows.Scan(&link, &out.Target, &out.Version, &entry, &out.Port, &out.Password, &out.Kind, &out.Via, &source, &out.Address, &proxy, &out.Unavailable); err != nil {
 			return config, err
 		}
-		if entryID == id {
-			if proxy.Valid {
+		if entry == id {
+			if out.Unavailable {
+				out = exitlink.Instance{Revision: out.Revision, Kind: out.Kind, Unavailable: true}
+			} else if proxy.Valid {
 				if err := json.Unmarshal([]byte(proxy.String), &out.External); err != nil {
-					return config, fmt.Errorf("decode outbound proxy")
+					return config, fmt.Errorf("decode proxy: %w", err)
 				}
 			}
-			config.Outbounds = append(config.Outbounds, out)
-		} else {
+			config.Targets = append(config.Targets, out)
+		} else if source != "" {
 			config.Incoming = append(config.Incoming, exitlink.Inbound{ID: link, Source: source, Port: out.Port, Password: out.Password})
 		}
 	}
@@ -94,7 +97,7 @@ func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Config
 		return config, err
 	}
 	rows.Close()
-	tests, err := q.QueryContext(ctx, "SELECT 4503599627370496+t.id,s.exit_address,t.port,t.password FROM outbound_tests t JOIN servers s ON s.id=t.entry_id WHERE t.exit_id=? ORDER BY t.id", id)
+	tests, err := q.QueryContext(ctx, "SELECT ?+t.id,s.exit_address,t.port,t.password FROM proxy_tests t JOIN servers s ON s.id=t.entry_id WHERE t.exit_id=? ORDER BY t.id", exitlink.TestListenerBase, id)
 	if err != nil {
 		return config, err
 	}
@@ -155,8 +158,8 @@ func RecordExitProbe(ctx context.Context, tx *sql.Tx, entryID int64, probe exitl
 	var checkedAt, incident int64
 	var available *bool
 	var targetIP string
-	err := tx.QueryRowContext(ctx, `SELECT l.checked_at,l.available,l.incident_at,coalesce(s.exit_address,json_extract(o.external_proxy,'$.host')) FROM exit_links l JOIN outbounds o ON o.id=l.outbound_id
-		LEFT JOIN servers s ON s.id=l.exit_id WHERE l.entry_id=? AND l.outbound_id=? AND l.revision=?`, entryID, probe.ID, probe.Version).
+	err := tx.QueryRowContext(ctx, `SELECT l.checked_at,l.available,l.incident_at,coalesce(s.exit_address,json_extract(p.proxy,'$.host')) FROM exit_links l LEFT JOIN proxies p ON p.id=l.proxy_id
+		LEFT JOIN servers s ON s.id=l.exit_id WHERE l.entry_id=? AND l.target=? AND l.revision=? AND l.unavailable=''`, entryID, probe.Target, probe.Version).
 		Scan(&checkedAt, &available, &incident, &targetIP)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -180,17 +183,17 @@ func RecordExitProbe(ctx context.Context, tx *sql.Tx, entryID int64, probe exitl
 			incident = 0
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE exit_links SET checked_at=?,available=?,policy_down=?,incident_at=?,exit_ip=coalesce(nullif(?,''),exit_ip) WHERE entry_id=? AND outbound_id=?`,
-		probe.CheckedAt, *probe.Available, probe.PolicyDown, incident, probe.ExitIP, entryID, probe.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE exit_links SET checked_at=?,available=?,policy_down=?,incident_at=?,exit_ip=coalesce(nullif(?,''),exit_ip) WHERE entry_id=? AND target=?`,
+		probe.CheckedAt, *probe.Available, probe.PolicyDown, incident, probe.ExitIP, entryID, probe.Target); err != nil {
 		return fmt.Errorf("record exit link probe: %w", err)
 	}
 	return nil
 }
 
-func ReadProbe(ctx context.Context, q SettingsDB, id int64) (exitlink.Probe, error) {
+func ReadProbe(ctx context.Context, q SettingsDB, id exitlink.Target) (exitlink.Probe, error) {
 	var raw string
 	var p exitlink.Probe
-	err := q.QueryRowContext(ctx, "SELECT sample FROM outbound_probes WHERE outbound_id=?", id).Scan(&raw)
+	err := q.QueryRowContext(ctx, "SELECT sample FROM target_probes WHERE target=?", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -206,6 +209,6 @@ func SaveProbe(ctx context.Context, tx *sql.Tx, p exitlink.Probe) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO outbound_probes(outbound_id,sample) VALUES(?,?) ON CONFLICT(outbound_id) DO UPDATE SET sample=excluded.sample", p.ID, string(raw))
+	_, err = tx.ExecContext(ctx, "INSERT INTO target_probes(target,sample) VALUES(?,?) ON CONFLICT(target) DO UPDATE SET sample=excluded.sample", p.Target, string(raw))
 	return err
 }

@@ -64,7 +64,7 @@ func TestDailyAIRulesKeepLastWorkingSnapshot(t *testing.T) {
 	}
 	mirror := func(presets ...string) {
 		t.Helper()
-		cfg := exitlink.Configuration{Routes: map[int64]exitlink.RoutePolicy{1: {Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: presets}, Outbound: 1}}}}}
+		cfg := exitlink.Configuration{Routes: map[int64]exitlink.RoutePolicy{1: {Default: exitlink.Direct, Failure: exitlink.Block, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: presets}, Target: "s:1"}}}}}
 		if err := db.SetSetting(ctx, m.Writer, db.AgentExit, cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +147,7 @@ func TestStreamingRefreshIndependentOfAI(t *testing.T) {
 	}
 	configure := func(presets ...string) {
 		t.Helper()
-		cfg := exitlink.Configuration{Routes: map[int64]exitlink.RoutePolicy{1: {Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: presets}, Outbound: 1}}}}}
+		cfg := exitlink.Configuration{Routes: map[int64]exitlink.RoutePolicy{1: {Default: exitlink.Direct, Failure: exitlink.Block, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: presets}, Target: "s:1"}}}}}
 		if err := db.SetSetting(ctx, m.Writer, db.AgentExit, cfg); err != nil {
 			t.Fatal(err)
 		}

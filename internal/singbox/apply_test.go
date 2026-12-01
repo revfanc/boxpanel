@@ -317,9 +317,9 @@ func TestPresetRulesRollbackAndOfflineStartup(t *testing.T) {
 			if err := db.SetSetting(ctx, f.conn, db.ClashAPIPort, 26001); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.conn.Exec(`INSERT INTO outbounds(id,name,kind,external_proxy,failure) VALUES(1,'test','https','{"type":"https","host":"proxy.example.org","port":443}','block');
- INSERT INTO exit_links(entry_id,outbound_id) VALUES(1,1);
- INSERT INTO inbounds(tag,port,protocol,options,route_policy,created_at,updated_at) VALUES('hy',8443,'hysteria2','{"sni":"www.bing.com","cert_mode":"self_signed"}',json_object('default',0,'rules',json_array(json_object('match',json_object('presets',json_array(?)),'outbound',1))),0,0)`, preset.Name); err != nil {
+			if _, err := f.conn.Exec(`INSERT INTO proxies(id,name,proxy) VALUES(1,'test','{"type":"https","host":"proxy.example.org","port":443}');
+ INSERT INTO exit_links(entry_id,proxy_id) VALUES(1,1);
+ INSERT INTO inbounds(tag,port,protocol,options,route_policy,created_at,updated_at) VALUES('hy',8443,'hysteria2','{"sni":"www.bing.com","cert_mode":"self_signed"}',json_object('default','direct','rules',json_array(json_object('match',json_object('presets',json_array(?)),'target','p:1'))),0,0)`, preset.Name); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.m.Startup(ctx); err != nil {

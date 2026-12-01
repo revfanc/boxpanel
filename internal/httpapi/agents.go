@@ -238,7 +238,7 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in := envelope.Heartbeat
-		if in.Protocol >= agent.GlobalOutboundProtocol && envelope.ExitPayload != nil {
+		if in.Protocol >= agent.ExitTargetProtocol && envelope.ExitPayload != nil {
 			in.Exit = new(agent.ExitReport)
 			if strictObject(envelope.ExitPayload, in.Exit) != nil {
 				writeError(w, 400, "invalid_argument", "出口探测内容无效", "请升级节点并重新上报。")

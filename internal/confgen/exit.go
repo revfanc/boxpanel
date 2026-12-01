@@ -11,13 +11,13 @@ import (
 	"github.com/revfanc/boxpanel/internal/fwmark"
 )
 
-func addExitInbounds(cfg *config, incoming []exitlink.Inbound, opts Options, tags map[string]bool, ports map[int]bool) ([]string, error) {
+func addExitInbounds(cfg *config, incoming []exitlink.Inbound, opts Options, tags map[string]bool, ports map[int]bool) ([]routeRule, error) {
 	if len(incoming) == 0 {
 		return nil, nil
 	}
 	incoming = slices.Clone(incoming)
 	slices.SortFunc(incoming, func(a, b exitlink.Inbound) int { return compareID(a.ID, b.ID) })
-	forwardTags := make([]string, 0, len(incoming))
+	forwardRoutes := make([]routeRule, 0, len(incoming))
 	for _, in := range incoming {
 		if err := in.Validate(); err != nil {
 			return nil, err
@@ -35,25 +35,26 @@ func addExitInbounds(cfg *config, incoming []exitlink.Inbound, opts Options, tag
 		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Type: "logical", Mode: "and", Action: "reject", Rules: []routeRule{
 			{Inbound: []string{tag}}, {SourceIP: []string{netip.PrefixFrom(ip, ip.BitLen()).String()}, Invert: true},
 		}})
-		forwardTags = append(forwardTags, tag)
+		destination := exitlink.ForwardTag + "-" + strconv.FormatInt(in.ID, 10)
+		forward := outboundConfig{Type: "direct", Tag: destination}
+		if opts.UserRoutingMarks {
+			forward.RoutingMark = fwmark.ForwardPort(in.Port)
+		}
+		cfg.Outbounds = append(cfg.Outbounds, forward)
+		forwardRoutes = append(forwardRoutes, routeRule{Inbound: []string{tag}, Action: "route", Outbound: destination})
 	}
-	forward := outboundConfig{Type: "direct", Tag: exitlink.ForwardTag}
-	if opts.UserRoutingMarks {
-		forward.RoutingMark = fwmark.ExitForward
-	}
-	cfg.Outbounds = append(cfg.Outbounds, forward)
-	return forwardTags, nil
+	return forwardRoutes, nil
 }
 
 // detour ignores dial fields on the outer proxy. Put the socket mark on the
 // managed hop that actually opens the connection.
 func appendExitOutbound(cfg *config, exits exitlink.Configuration, exit exitlink.Instance, tag string, mark uint32) {
 	out := exitOutbound(exit, tag, mark)
-	if exit.Via != 0 {
+	if exit.Via != "" {
 		via := exits.Instance(exit.Via)
 		out.Detour = via.ProbeTag()
 		if mark != 0 {
-			out.Detour = tag + "-via-" + strconv.FormatInt(via.ID, 10)
+			out.Detour = tag + "-via-" + string(via.Target)
 			cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*via, out.Detour, mark))
 		}
 		out.RoutingMark = 0
@@ -81,8 +82,8 @@ func exitOutbound(exit exitlink.Instance, tag string, mark uint32) outboundConfi
 
 // ProbeConfig produces an isolated dial-only config for sing-box tools fetch.
 // It opens no listeners and never touches the running configuration.
-func ProbeConfig(proxy *exitlink.Proxy, managed exitlink.Instance) ([]byte, error) {
-	if managed.Kind != "managed" {
+func ProbeConfig(proxy *exitlink.ProxyEndpoint, managed exitlink.Instance) ([]byte, error) {
+	if managed.Kind != "server" || managed.Unavailable {
 		return nil, fmt.Errorf("invalid test hop")
 	}
 	if err := managed.Validate(); err != nil {

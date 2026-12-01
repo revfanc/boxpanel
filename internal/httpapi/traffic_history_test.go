@@ -1,9 +1,10 @@
 package httpapi
 
 import (
-	"github.com/revfanc/boxpanel/internal/db"
 	"testing"
 	"time"
+
+	"github.com/revfanc/boxpanel/internal/db"
 )
 
 func TestTrafficHistoryWindowsAndScopes(t *testing.T) {
@@ -93,7 +94,7 @@ func TestRouteHistoryGroups(t *testing.T) {
 		in          int
 		tag, target string
 		up          int
-	}{{1, "eu", "direct", 20}, {1, "eu", "fallback/o1", 6}, {2, "us", "o1", 40}} {
+	}{{1, "eu", "direct", 20}, {1, "eu", "fallback/p:1", 6}, {2, "us", "p:1", 40}} {
 		_, err = tx.Exec("INSERT INTO route_hours(server_id,bucket,inbound_id,inbound_tag,target,up,down) VALUES(1,?,?,?,?,?,1)", now.Truncate(time.Hour).Unix(), r.in, r.tag, r.target, r.up)
 		if err != nil {
 			t.Fatal(err)
@@ -102,7 +103,7 @@ func TestRouteHistoryGroups(t *testing.T) {
 	for _, v := range []struct {
 		metric, label string
 		total         int64
-	}{{"inbound", "eu (#1)", 26}, {"outbound", "fallback/o1", 6}, {"outbound", "", 66}} {
+	}{{"inbound", "eu (#1)", 26}, {"outbound", "fallback/p:1", 6}, {"outbound", "", 66}} {
 		series, err := readTrafficHistory(ctx, tx, false, 1, v.metric, now, 3600, 24, v.label)
 		if err != nil || len(series.Dimensions) < 2 || series.Points[23].Usage == nil || series.Points[23].Usage.Up != v.total {
 			t.Fatal(v, series, err)

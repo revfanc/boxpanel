@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/revfanc/boxpanel/internal/exitlink"
 )
 
 const routeBatch = 256
@@ -18,8 +19,8 @@ func storeRouteReport(ctx context.Context, tx *sql.Tx, server int64, now time.Ti
 	cutoff := now.UTC().Truncate(time.Hour).Add(-62 * 24 * time.Hour).Unix()
 	for _, u := range usage {
 		name, _ := strings.CutPrefix(u.Target, "fallback/")
-		id, parseErr := strconv.ParseInt(strings.TrimPrefix(name, "o"), 10, 64)
-		valid := u.Target == "direct" || parseErr == nil && id > 0 && name == "o"+strconv.FormatInt(id, 10)
+		source := exitlink.Target(name)
+		valid := u.Target == "direct" || source.Remote()
 		if u.Bucket <= 0 || u.Bucket%3600 != 0 || u.Bucket > now.Add(maxClockSkew*time.Second).Unix() || u.InboundID <= 0 || len(u.Tag) == 0 || len(u.Tag) > 64 || u.Up < 0 || u.Down < 0 ||
 			!valid {
 			return ErrInvalidInterfaceSamples
@@ -28,19 +29,24 @@ func storeRouteReport(ctx context.Context, tx *sql.Tx, server int64, now time.Ti
 			continue
 		}
 		target := u.Target
-		if id > 0 {
-			var canonical int64
-			if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT outbound_id FROM meter_sources WHERE server_id=? AND source_id=?),?)", server, id, id).Scan(&canonical); err != nil {
+		counter := u.Target
+		if source.Remote() {
+			var canonical string
+			err := tx.QueryRowContext(ctx, "SELECT target FROM meter_sources WHERE server_id=? AND source=?", server, source).Scan(&canonical)
+			if err == nil {
+				prefix := strings.TrimSuffix(u.Target, name)
+				target = prefix + canonical
+				counter = prefix + string(exitlink.ProxyTarget(source.ID()))
+			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			target = strings.TrimSuffix(u.Target, name) + "o" + strconv.FormatInt(canonical, 10)
 		}
 		var up, down int64
-		err := tx.QueryRowContext(ctx, "SELECT up,down FROM route_uploads WHERE server_id=? AND bucket=? AND inbound_id=? AND inbound_tag=? AND source=?", server, u.Bucket, u.InboundID, u.Tag, u.Target).Scan(&up, &down)
+		err := tx.QueryRowContext(ctx, "SELECT up,down FROM route_uploads WHERE server_id=? AND bucket=? AND inbound_id=? AND inbound_tag=? AND source=?", server, u.Bucket, u.InboundID, u.Tag, counter).Scan(&up, &down)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO route_uploads VALUES(?,?,?,?,?,?,?) ON CONFLICT(server_id,bucket,inbound_id,inbound_tag,source) DO UPDATE SET up=max(up,excluded.up),down=max(down,excluded.down)`, server, u.Bucket, u.InboundID, u.Tag, u.Target, u.Up, u.Down)
+		_, err = tx.ExecContext(ctx, `INSERT INTO route_uploads VALUES(?,?,?,?,?,?,?) ON CONFLICT(server_id,bucket,inbound_id,inbound_tag,source) DO UPDATE SET up=max(up,excluded.up),down=max(down,excluded.down)`, server, u.Bucket, u.InboundID, u.Tag, counter, u.Up, u.Down)
 		if err != nil {
 			return err
 		}

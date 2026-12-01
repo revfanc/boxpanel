@@ -66,7 +66,7 @@ func TestAgentTrafficReportValidationAndAccounting(t *testing.T) {
 	send(heartbeat, `{"version":"test","protocol":6,"exit":{"probe":{"id":1}}}`, edge, edgeKey, 200)
 	send(heartbeat, `{"version":"test","protocol":7,"exit":{"probe":{"id":1}}}`, edge, edgeKey, 400)
 	send(heartbeat, `{"version":"test","protocol":7,"exit":{"probes":[]}}`, edge, edgeKey, 200)
-	report := fmt.Sprintf(`{"samples":[],"routes":[{"bucket":%d,"inbound_id":7,"tag":"eu","target":"fallback/o8","up":18,"down":11}]}`, now.Load()/3600*3600)
+	report := fmt.Sprintf(`{"samples":[],"routes":[{"bucket":%d,"inbound_id":7,"tag":"eu","target":"fallback/p:8","up":18,"down":11}]}`, now.Load()/3600*3600)
 	for i := 0; i < 2; i++ {
 		send("/panel"+agent.InterfaceSamplesPath, report, edge, edgeKey, 204)
 	}

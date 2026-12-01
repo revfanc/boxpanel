@@ -63,18 +63,18 @@ func TestExitLoopback(t *testing.T) {
 				t.Fatal(err)
 			}
 			secrets := append(f.secrets, password)
-			key := exitlink.Revision{ID: 1, Version: 1}
-			hop := exitlink.Instance{Kind: "managed", Revision: key, Address: "127.0.0.1", Port: internal.port(), Password: password, Failure: tc.failure}
-			policy := exitlink.RoutePolicy{Default: 1}
+			key := exitlink.Revision{Target: "s:5", Version: 1}
+			hop := exitlink.Instance{Kind: "server", Revision: key, Address: "127.0.0.1", Port: internal.port(), Password: password}
+			policy := exitlink.RoutePolicy{Default: key.Target, Failure: tc.failure}
 			if tc.name == "split" || tc.name == "block" {
-				policy = exitlink.RoutePolicy{Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"via-exit.test"}}, Outbound: 1}}}
+				policy = exitlink.RoutePolicy{Default: exitlink.Direct, Failure: tc.failure, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"via-exit.test"}}, Target: key.Target}}}
 			}
 			if tc.name == "inbound" {
-				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"via-exit.test"}}, Outbound: 0}}
+				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"via-exit.test"}}, Target: exitlink.Direct}}
 			}
-			f.snapshot.Exit = exitlink.Configuration{Outbounds: []exitlink.Instance{hop}, Routes: map[int64]exitlink.RoutePolicy{2: policy}}
+			f.snapshot.Exit = exitlink.Configuration{Targets: []exitlink.Instance{hop}, Routes: map[int64]exitlink.RoutePolicy{2: policy}}
 			if tc.down {
-				f.snapshot.Probes = map[int64]exitlink.Probe{1: {ID: 1, Version: 1, PolicyDown: true}}
+				f.snapshot.Probes = map[exitlink.Target]exitlink.Probe{key.Target: {Target: key.Target, Version: 1, PolicyDown: true}}
 			}
 			// A documentation-only IP stands in for the provider's published range.
 			// Only the exit maps it to the isolated listener.
@@ -98,15 +98,15 @@ func TestExitLoopback(t *testing.T) {
 				upstream := object{"dns": hostsDNS(object{"all.test": "127.0.0.1"}), "inbounds": []object{{"type": "socks", "listen": "127.0.0.1", "listen_port": proxyPort, "users": []object{{"username": "fixture", "password": "chain-test"}}}}, "outbounds": []object{{"type": "direct", "tag": "direct"}}, "route": object{"default_domain_resolver": "dns-local", "rules": []object{{"action": "resolve", "server": "dns-local"}, {"type": "logical", "mode": "and", "rules": []object{{"ip_is_private": true}, {"port": port, "invert": true}}, "action": "reject"}}}}
 				core := startCore(t, binary, "upstream", upstream, func() { tcp.release(); udp.Close() }, secrets)
 				core.waitTCP(t, tcp.address())
-				f.snapshot.Exit.Outbounds = append(f.snapshot.Exit.Outbounds, exitlink.Instance{Revision: exitlink.Revision{ID: 2, Version: 1}, Kind: "socks5", Via: 1, Failure: "block", External: &exitlink.Proxy{Type: "socks5", Host: "proxy.test", Port: proxyPort, Username: "fixture", Password: "chain-test"}})
-				f.snapshot.Exit.Routes[2] = exitlink.RoutePolicy{Default: 2}
+				f.snapshot.Exit.Targets = append(f.snapshot.Exit.Targets, exitlink.Instance{Revision: exitlink.Revision{Target: "p:2", Version: 1}, Kind: "socks5", Via: key.Target, External: &exitlink.ProxyEndpoint{Type: "socks5", Host: "proxy.test", Port: proxyPort, Username: "fixture", Password: "chain-test"}})
+				f.snapshot.Exit.Routes[2] = exitlink.RoutePolicy{Default: "p:2", Failure: exitlink.Block}
 			}
 			entryJSON, err := confgen.Build(f.snapshot, f.options)
 			if err != nil {
 				t.Fatal(err)
 			}
 			exitJSON, err := confgen.Build(confgen.Snapshot{BlockBittorrent: true, Exit: exitlink.Configuration{
-				Incoming: []exitlink.Inbound{{ID: key.ID, Source: "127.0.0.1", Port: internal.port(), Password: password}},
+				Incoming: []exitlink.Inbound{{ID: 1, Source: "127.0.0.1", Port: internal.port(), Password: password}},
 			}}, confgen.Options{Now: time.Now(), ClashAPIPort: exitControl.port(), ClashAPISecret: f.options.ClashAPISecret})
 			if err != nil {
 				t.Fatal(err)

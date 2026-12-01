@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/fwmark"
 	"github.com/revfanc/boxpanel/internal/reality"
 )
@@ -64,7 +63,7 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 		userTags = append(userTags, out.Tag)
 
 	}
-	forwardTags, err := addExitInbounds(&cfg, snapshot.Exit.Incoming, opts, tags, ports)
+	forwardRoutes, err := addExitInbounds(&cfg, snapshot.Exit.Incoming, opts, tags, ports)
 	if err != nil {
 		return nil, fmt.Errorf("build config: %w", err)
 	}
@@ -109,9 +108,7 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 		routeRule{Action: "resolve", Server: "dns-local"},
 		routeRule{IPIsPrivate: true, Action: "reject"},
 	)
-	if len(forwardTags) > 0 {
-		cfg.Route.Rules = append(cfg.Route.Rules, routeRule{Inbound: forwardTags, Action: "route", Outbound: exitlink.ForwardTag})
-	}
+	cfg.Route.Rules = append(cfg.Route.Rules, forwardRoutes...)
 	if opts.RouteMeters == nil {
 		for _, user := range users {
 			cfg.Route.Rules = append(cfg.Route.Rules, routeRule{AuthUser: []string{user.Name}, Action: "route", Outbound: UserOutboundTag(user.ID)})

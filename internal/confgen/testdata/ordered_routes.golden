@@ -50,7 +50,7 @@
     },
     {
       "type": "shadowsocks",
-      "tag": "bp-exit-probe-32-1",
+      "tag": "bp-exit-probe-s:32-1",
       "server": "198.51.100.2",
       "server_port": 20000,
       "method": "2022-blake3-aes-256-gcm",
@@ -65,7 +65,7 @@
     {
       "routing_mark": 3070230529,
       "type": "shadowsocks",
-      "tag": "bp-route-32-u1",
+      "tag": "bp-route-s:32-u1",
       "server": "198.51.100.2",
       "server_port": 20000,
       "method": "2022-blake3-aes-256-gcm",
@@ -106,7 +106,7 @@
         ]
       },
       {
-        "outbound": "bp-route-32-u1",
+        "outbound": "bp-route-s:32-u1",
         "action": "route",
         "type": "logical",
         "mode": "and",

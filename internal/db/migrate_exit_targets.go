@@ -12,7 +12,7 @@ import (
 )
 
 // Legacy names exist only while applying migration 0023.
-func migrateOutbounds(ctx context.Context, tx *sql.Tx, script string) error {
+func migrateExitTargets(ctx context.Context, tx *sql.Tx, script string) error {
 	schema, finish, ok := strings.Cut(script, "-- CONVERT DEFINITIONS AND ROUTES")
 	if !ok {
 		return fmt.Errorf("missing outbound conversion marker")
@@ -57,61 +57,69 @@ func migrateOutbounds(ctx context.Context, tx *sql.Tx, script string) error {
 		entry int64
 		name  string
 	}
-	ids := map[reference]int64{}
+	type selection struct {
+		target  exitlink.Target
+		failure string
+	}
+	refs := map[reference]selection{}
 	defaults := map[int64]definition{}
 	names := map[string]bool{}
 	same := map[string]int64{}
 	for _, d := range defs {
-		kind := "managed"
-		var proxy any
+		target := exitlink.ServerTarget(d.target.Int64)
 		if d.proxy.Valid {
-			var p exitlink.Proxy
+			var p exitlink.ProxyEndpoint
 			if err := json.Unmarshal([]byte(d.proxy.String), &p); err != nil {
-				return fmt.Errorf("decode old proxy")
+				return fmt.Errorf("decode old proxy: %w", err)
 			}
-			raw, _ := json.Marshal(p)
-			proxy = string(raw)
-			kind = p.Type
-		}
-		key, _ := json.Marshal([]any{d.target, proxy, d.failure})
-		id := same[string(key)]
-		if id == 0 {
-			name := d.name
-			if name == "" {
-				name = d.server + " 默认"
-			}
-			base := name
-			if names[name] {
-				name = base + " (" + d.server + ")"
-				for n := 2; names[name]; n++ {
-					name = fmt.Sprintf("%s (%s %d)", base, d.server, n)
-				}
-			}
-			if err := tx.QueryRowContext(ctx, "INSERT INTO outbounds(name,kind,exit_id,external_proxy,failure) VALUES(?,?,?,?,?) RETURNING id", name, kind, d.target, proxy, d.failure).Scan(&id); err != nil {
+			raw, err := json.Marshal(p)
+			if err != nil {
 				return err
 			}
-			same[string(key)] = id
-			names[name] = true
+			id := same[string(raw)]
+			if id == 0 {
+				name := d.name
+				if name == "" {
+					name = d.server + " 默认"
+				}
+				if names[name] {
+					base := name
+					name = base + " (" + d.server + ")"
+					for n := 2; names[name]; n++ {
+						name = fmt.Sprintf("%s (%s %d)", base, d.server, n)
+					}
+				}
+				if err := tx.QueryRowContext(ctx, "INSERT INTO proxies(name,proxy) VALUES(?,?) RETURNING id", name, string(raw)).Scan(&id); err != nil {
+					return err
+				}
+				same[string(raw)] = id
+				names[name] = true
+			}
+			target = exitlink.ProxyTarget(id)
 		}
-		ids[reference{d.entry, d.name}] = id
+		refs[reference{d.entry, d.name}] = selection{target, d.failure}
 		if d.name == "" {
 			defaults[d.entry] = d
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO migration_targets VALUES(?,?,?)", d.entry, d.name, id); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO migration_targets VALUES(?,?,?)", d.entry, d.name, target); err != nil {
 			return err
 		}
 	}
-	resolve := func(entry int64, name string) int64 {
+	resolve := func(entry int64, name string) (exitlink.Target, string) {
 		if name == "direct" {
-			return 0
+			return exitlink.Direct, ""
 		}
 		if name == "default" {
 			name = ""
 		}
-		if id := ids[reference{entry, name}]; id != 0 {
-			return id
+		s, ok := refs[reference{entry, name}]
+		if !ok {
+			s = refs[reference{0, name}]
 		}
-		return ids[reference{0, name}]
+		if s.target == "" {
+			return exitlink.Direct, ""
+		}
+		return s.target, s.failure
 	}
 	// Retain original event keys and delivery records. Recovery looks up the
 	// open incident by its new identity, including for an outage spanning upgrade.
@@ -130,7 +138,7 @@ func migrateOutbounds(ctx context.Context, tx *sql.Tx, script string) error {
 		if name != "" {
 			key += fmt.Sprintf("/outbound/%d", link)
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE alert_events SET outbound_id=?,incident_at=? WHERE event_key=?", ids[reference{entry, name}], incident, fmt.Sprintf("%x", sha256.Sum256([]byte(key)))); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE alert_events SET target=?,incident_at=? WHERE event_key=?", refs[reference{entry, name}].target, incident, fmt.Sprintf("%x", sha256.Sum256([]byte(key)))); err != nil {
 			return err
 		}
 	}
@@ -155,13 +163,13 @@ func migrateOutbounds(ctx context.Context, tx *sql.Tx, script string) error {
 			if err := json.Unmarshal([]byte(old.String), &p); err != nil {
 				return err
 			}
-			route = p.convert(func(name string) int64 { return resolve(entry, name) })
+			route = p.convert(func(name string) (exitlink.Target, string) { return resolve(entry, name) })
 		} else if d, ok := defaults[entry]; ok {
 			var match exitlink.Rules
 			if err := json.Unmarshal([]byte(d.rules), &match); err != nil {
 				return err
 			}
-			route = inheritedRoute(resolve(entry, "default"), d.mode, match)
+			route = inheritedRoute(refs[reference{entry, ""}].target, d.failure, d.mode, match)
 		} else {
 			continue
 		}

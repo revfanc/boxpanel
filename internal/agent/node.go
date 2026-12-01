@@ -38,7 +38,7 @@ type Node struct {
 	Upgrade func(context.Context, HeartbeatReply)
 	// ReadLogs provides redacted journal lines after an acknowledged cursor.
 	ReadLogs   func(context.Context, string, int) ([]string, string, error)
-	ProbeProxy func(context.Context, *exitlink.Proxy, *exitlink.Instance) (netip.Addr, error)
+	ProbeProxy func(context.Context, *exitlink.ProxyEndpoint, *exitlink.Instance) (netip.Addr, error)
 	ExitPorts  func(context.Context) (map[sysinfo.Socket]bool, error)
 
 	syncError              string
@@ -59,7 +59,7 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		return err
 	}
 	beat.Protocol, beat.AppliedGeneration, beat.SyncError = ProtocolVersion, &applied, n.syncError
-	if n.masterProtocol >= GlobalOutboundProtocol {
+	if n.masterProtocol >= ExitTargetProtocol {
 		beat.Exit = n.exitReport(ctx)
 	}
 	if n.reportPublicIP {
@@ -106,7 +106,7 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		return interfaceErr
 	}
 	n.logUploadError(ctx, interfaceErr)
-	if reply.Protocol >= GlobalOutboundProtocol {
+	if reply.Protocol >= ExitTargetProtocol {
 		uploadCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		n.logUploadError(ctx, n.reportRoutes(uploadCtx))
 		cancel()
@@ -154,7 +154,7 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		if err != nil {
 			return err
 		}
-		if reply.Protocol < GlobalOutboundProtocol {
+		if reply.Protocol < ExitTargetProtocol {
 			_, mirrorErr := db.GetSetting(ctx, n.Reader, db.AgentExit)
 			if desired.Exit != nil || mirrorErr == nil {
 				return n.reportOutdatedMaster(ctx, beat, coreActive)

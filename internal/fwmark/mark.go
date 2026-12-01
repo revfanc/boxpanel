@@ -20,3 +20,6 @@ func User(id int64) (uint32, error) {
 	}
 	return Base + uint32(id), nil
 }
+
+// ForwardPort identifies the forwarding socket for one active incoming listener.
+func ForwardPort(port int) uint32 { return 0xb9000000 + uint32(port) }

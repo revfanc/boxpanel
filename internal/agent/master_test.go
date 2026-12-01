@@ -77,8 +77,8 @@ func TestProtocolSevenHoldsOldDesiredState(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := conn.Exec(`INSERT INTO servers(id,name,public_host,status,protocol,agent_public_key,exit_used) VALUES(2,'old','','online',6,'edge-key',1),(3,'plain','','online',2,'plain-key',0);
- INSERT INTO outbounds(name,kind,external_proxy,failure) VALUES('proxy','https','{"type":"https","host":"proxy.example.org","port":443}','block');
- INSERT INTO exit_links(entry_id,outbound_id) VALUES(2,1)`)
+ INSERT INTO proxies(name,proxy) VALUES('proxy','{"type":"https","host":"proxy.example.org","port":443}');
+ INSERT INTO exit_links(entry_id,proxy_id) VALUES(2,1)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestProtocolSevenHoldsOldDesiredState(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := master.Desired(ctx, edge)
-	if err != nil || d.Exit == nil || len(d.Exit.Outbounds) != 1 {
+	if err != nil || d.Exit == nil || len(d.Exit.Targets) != 1 {
 		t.Fatal("upgraded node did not receive its path", err)
 	}
 }
@@ -107,12 +107,12 @@ func TestNumericMeterSourcesMergeRetriedReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec("INSERT INTO meter_sources VALUES(1,91,7),(1,92,7)")
+	_, err = tx.Exec("INSERT INTO meter_sources VALUES(1,'p:91','p:7'),(1,'p:92','p:7')")
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Hour)
-	batch := []RouteUsage{{Bucket: now.Unix(), InboundID: 1, Tag: "entry", Target: "fallback/o91", Up: 12, Down: 3}, {Bucket: now.Unix(), InboundID: 1, Tag: "entry", Target: "fallback/o92", Up: 5, Down: 8}}
+	batch := []RouteUsage{{Bucket: now.Unix(), InboundID: 1, Tag: "entry", Target: "fallback/p:91", Up: 12, Down: 3}, {Bucket: now.Unix(), InboundID: 1, Tag: "entry", Target: "fallback/p:92", Up: 5, Down: 8}}
 	for range 2 {
 		if err := storeRouteReport(ctx, tx, 1, now, batch); err != nil {
 			t.Fatal(err)
@@ -123,7 +123,7 @@ func TestNumericMeterSourcesMergeRetriedReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	var up, down int64
-	if err := tx.QueryRow("SELECT up,down FROM route_hours WHERE target='fallback/o7'").Scan(&up, &down); err != nil || up != 17 || down != 13 {
+	if err := tx.QueryRow("SELECT up,down FROM route_hours WHERE target='fallback/p:7'").Scan(&up, &down); err != nil || up != 17 || down != 13 {
 		t.Fatal(up, down, err)
 	}
 }

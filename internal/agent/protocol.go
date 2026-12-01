@@ -29,10 +29,10 @@ const (
 	maxClockSkew            = 120
 	TrafficPath             = Prefix + "/traffic"
 	MaxTrafficBody          = 1 << 20
-	MaxHeartbeatBody        = 32 << 10
+	MaxHeartbeatBody        = 4 << 20
 	MaxTrafficUsers         = 10_000
-	GlobalOutboundProtocol  = exitlink.GlobalOutboundProtocol
-	ProtocolVersion         = GlobalOutboundProtocol
+	ExitTargetProtocol      = exitlink.ExitTargetProtocol
+	ProtocolVersion         = ExitTargetProtocol
 	MinNodeProtocol         = 2
 	MinMasterProtocol       = 2
 	InterfaceSamplesPath    = Prefix + "/interface-samples"

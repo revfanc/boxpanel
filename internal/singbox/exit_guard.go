@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/revfanc/boxpanel/internal/exitlink"
@@ -70,7 +71,11 @@ func exitGuardPlan(raw []byte) (firewall.Plan, error) {
 	}
 	for _, in := range cfg.Inbounds {
 		if in.Type == "shadowsocks" && strings.HasPrefix(in.Tag, exitlink.InboundPrefix) {
-			plan.ExitPorts = append(plan.ExitPorts, firewall.ExitPort{Port: in.Port, Source: sources[in.Tag]})
+			id, err := strconv.ParseInt(strings.TrimPrefix(in.Tag, exitlink.InboundPrefix), 10, 64)
+			if err != nil || id <= 0 {
+				return plan, fmt.Errorf("invalid exit listener identity")
+			}
+			plan.ExitPorts = append(plan.ExitPorts, firewall.ExitPort{LinkID: id, Port: in.Port, Source: sources[in.Tag]})
 		}
 	}
 	return plan, plan.Validate()

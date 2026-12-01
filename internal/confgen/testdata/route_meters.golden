@@ -50,7 +50,7 @@
     },
     {
       "type": "shadowsocks",
-      "tag": "bp-exit-probe-32-1",
+      "tag": "bp-exit-probe-s:32-1",
       "server": "198.51.100.2",
       "server_port": 20000,
       "method": "2022-blake3-aes-256-gcm",
@@ -58,11 +58,11 @@
       "connect_timeout": "4s"
     },
     {
-      "detour": "bp-exit-probe-32-1",
+      "detour": "bp-exit-probe-s:32-1",
       "username": "fixture",
       "version": "5",
       "type": "socks",
-      "tag": "bp-exit-probe-71-3",
+      "tag": "bp-exit-probe-p:71-3",
       "server": "proxy.example.org",
       "server_port": 8080,
       "password": "fixture-proxy-pass"
@@ -70,7 +70,7 @@
     {
       "routing_mark": 3087007745,
       "type": "shadowsocks",
-      "tag": "bp-meter-1-via-32",
+      "tag": "bp-meter-1-via-s:32",
       "server": "198.51.100.2",
       "server_port": 20000,
       "method": "2022-blake3-aes-256-gcm",
@@ -78,7 +78,7 @@
       "connect_timeout": "4s"
     },
     {
-      "detour": "bp-meter-1-via-32",
+      "detour": "bp-meter-1-via-s:32",
       "username": "fixture",
       "version": "5",
       "type": "socks",

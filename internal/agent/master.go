@@ -20,7 +20,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/exitlink"
-	"github.com/revfanc/boxpanel/internal/outbound"
+	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
 
@@ -50,7 +50,8 @@ type Master struct {
 	// to apply. It shares the transaction and deduplication with local stops.
 	OnStopped          func(context.Context, *sql.Tx, int64, string, time.Time) error
 	OnAvailability     func(ctx context.Context, tx *sql.Tx, id int64, address string, lastSeen, now time.Time, recovered bool) error
-	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id, outboundID int64, address string, incident, now time.Time, recovered bool) error
+	ExitApplier        exitservice.Applier
+	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id int64, target exitlink.Target, address string, incident, now time.Time, recovered bool) error
 	Logger             *slog.Logger
 	writer, reader     *sql.DB
 	now                func() time.Time
@@ -407,7 +408,7 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 		desired_generation=desired_generation+CASE WHEN protocol<? AND ? AND exit_used=1 THEN 1 ELSE 0 END,
 		protocol=?,interfaces=coalesce(?,interfaces),monitoring=?,applied_generation=coalesce(?,applied_generation),sync_error=CASE WHEN ? IS NULL THEN sync_error ELSE ? END
 		WHERE id=? RETURNING desired_generation`, now.Unix(), now.Unix(), in.Version, in.SingboxActive, in.Uptime,
-		GlobalOutboundProtocol, in.Protocol >= GlobalOutboundProtocol, max(1, in.Protocol), names, monitoring,
+		ExitTargetProtocol, in.Protocol >= ExitTargetProtocol, max(1, in.Protocol), names, monitoring,
 		in.AppliedGeneration, in.AppliedGeneration, in.SyncError, identity.id).Scan(&reply.DesiredGeneration)
 	if err != nil {
 		return reply, fmt.Errorf("record agent heartbeat: %w", err)
@@ -418,7 +419,7 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	if err := recordRestartResult(ctx, tx, identity.id, in.RestartResult); err != nil {
 		return reply, err
 	}
-	if in.Protocol >= GlobalOutboundProtocol {
+	if in.Protocol >= ExitTargetProtocol {
 		if err := m.recordExitReport(ctx, tx, identity.id, in.Exit, now); err != nil {
 			return reply, err
 		}
@@ -431,17 +432,20 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	if err := tx.Commit(); err != nil {
 		return reply, fmt.Errorf("commit agent heartbeat: %w", err)
 	}
+	if err := m.reconcileExitState(ctx); err != nil {
+		return reply, err
+	}
 	if monitoring != nil && in.Protocol >= MinNodeProtocol {
 		reply.LogRequest = m.logRequest(identity.id)
 	}
-	if in.Protocol >= GlobalOutboundProtocol {
+	if in.Protocol >= ExitTargetProtocol {
 		reply.ProxyTest = m.proxyCommand(identity.id)
 	}
 	return reply, nil
 }
 
-func (m *Master) Remove(ctx context.Context, id int64, applier outbound.Applier) error {
-	_, err := outbound.Change(ctx, m.writer, func(ctx context.Context, tx *sql.Tx) error { return m.RemoveServer(ctx, tx, id) }, applier)
+func (m *Master) Remove(ctx context.Context, id int64, applier exitservice.Applier) error {
+	_, err := exitservice.Change(ctx, m.writer, func(ctx context.Context, tx *sql.Tx) error { return m.RemoveServer(ctx, tx, id) }, applier)
 	if err == nil {
 		m.ForgetRemovedLogs(id)
 	}
@@ -462,7 +466,7 @@ func (m *Master) RemoveServer(ctx context.Context, q *sql.Tx, id int64) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
-	return outbound.RemoveServer(ctx, q, id)
+	return exitservice.RemoveServer(ctx, q, id)
 }
 
 func (m *Master) ForgetRemovedLogs(id int64) {
@@ -509,7 +513,16 @@ func (m *Master) MarkOffline(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit offline agents: %w", err)
 	}
-	return nil
+	return m.reconcileExitState(ctx)
+}
+
+func (m *Master) reconcileExitState(ctx context.Context) error {
+	var pending bool
+	if err := m.reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_instance_state v JOIN exit_links l ON l.id=v.id WHERE v.reason<>l.unavailable)").Scan(&pending); err != nil || !pending {
+		return err
+	}
+	_, err := exitservice.Change(ctx, m.writer, exitservice.ReconcileState, m.ExitApplier)
+	return err
 }
 
 func (m *Master) Run(ctx context.Context, logger *slog.Logger) {

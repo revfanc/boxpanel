@@ -359,7 +359,7 @@ func TestInboundRoutingMigratesExistingLink(t *testing.T) {
 	}
 }
 
-func TestGlobalOutboundMigration(t *testing.T) {
+func TestExitTargetMigration(t *testing.T) {
 	conn := legacyServersDB(t)
 	migrateToVersion(t, conn, 22)
 	mustExec(t, conn, `DELETE FROM inbounds; UPDATE servers SET name='home' WHERE id=1;
@@ -377,7 +377,15 @@ func TestGlobalOutboundMigration(t *testing.T) {
  (2,3600,2,'edge','fallback/relay',15,16,0),(2,3600,2,'edge','direct',8,4,0);
  INSERT INTO route_meters(inbound_id,inbound_tag,user_id,target) VALUES(1,'home',1,'default');
  INSERT INTO settings VALUES('exit_probe','{"id":10,"revision":8,"checked_at":88,"available":true}');`)
-	mustExec(t, conn, "UPDATE exit_links SET incident_at=77 WHERE id=12")
+	mustExec(t, conn, `UPDATE exit_links SET incident_at=77 WHERE id=12;
+ INSERT INTO shared_outbounds(name,external_proxy,failure) VALUES('office','{"type":"http","host":"one.example","port":80}','direct');
+ INSERT INTO exit_links(entry_id,name,external_proxy,port,password,mode,failure,rules) VALUES
+ (2,'office','{"port":80,"type":"http","host":"two.example"}',80,'','all','direct','{}'),
+ (1,'duplicate','{"host":"one.example","port":80,"type":"http"}',80,'','all','block','{}'),
+ (3,'','{"type":"https","host":"default.example","port":443}',443,'','all','direct','{}');
+ INSERT INTO inbounds(id,server_id,tag,protocol,port,options,created_at,updated_at,route_policy)
+ VALUES(4,2,'direct-failure','hysteria2',445,'{}',1,1,'{"default":"office","rules":[]}'),
+ (5,3,'old-default','hysteria2',446,'{}',1,1,NULL);`)
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte("server:2:exit_down:77/outbound/12")))
 	if _, err := conn.Exec("INSERT INTO alert_events(event_key,server_id,kind,address,username,used,limit_bytes,threshold,deadline,created_at) VALUES(?,2,'exit_down','','',0,0,0,0,88)", key); err != nil {
 		t.Fatal(err)
@@ -386,18 +394,20 @@ func TestGlobalOutboundMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		"SELECT incident_at=77 AND outbound_id=(SELECT id FROM outbounds WHERE name='relay (edge)') FROM alert_events WHERE kind='exit_down'",
-		"SELECT count(*)=3 FROM outbounds",
+		"SELECT incident_at=77 AND target='s:3' FROM alert_events WHERE kind='exit_down'",
+		"SELECT group_concat(name,',' ORDER BY id)='office,office (edge),relay 默认' FROM proxies",
 		"SELECT count(*)=0 FROM sqlite_schema WHERE name='shared_outbounds'",
-		"SELECT count(*)=3 FROM exit_links",
-		"SELECT o.name='relay' AND l.revision=8 AND l.checked_at=88 AND l.available AND l.port=20003 AND l.password=printf('%044d',1) FROM exit_links l JOIN outbounds o ON o.id=l.outbound_id WHERE l.id=10",
-		"SELECT json_extract(route_policy,'$.default')=0 AND json_extract(route_policy,'$.rules[0].outbound')=(SELECT id FROM outbounds WHERE name='relay') AND json_extract(route_policy,'$.rules[0].match.presets[0]')='ai' FROM inbounds WHERE id=1",
-		"SELECT json_extract(route_policy,'$.default')=(SELECT id FROM outbounds WHERE name='edge 默认') FROM inbounds WHERE id=2",
-		"SELECT json_extract(route_policy,'$.rules[0].outbound')=(SELECT id FROM outbounds WHERE name='relay (edge)') AND json_extract(route_policy,'$.rules[1].outbound')=0 FROM inbounds WHERE id=3",
-		"SELECT target='o'||o.id AND up=16 AND down=16 FROM route_hours JOIN outbounds o ON o.name='relay' WHERE server_id=1",
-		"SELECT target='fallback/o'||o.id FROM route_hours JOIN outbounds o ON o.name='relay (edge)' WHERE server_id=2 AND up=15",
-		"SELECT target='o'||id FROM route_meters WHERE inbound_id=1",
-		"SELECT json_extract(sample,'$.outbound_id')=outbound_id AND json_extract(sample,'$.revision')=8 FROM outbound_probes",
+		"SELECT count(*)=5 FROM exit_links",
+		"SELECT json_extract(route_policy,'$.failure')='direct' AND json_extract(route_policy,'$.default')='p:3' FROM inbounds WHERE id=5",
+		"SELECT target='s:3' AND revision=8 AND checked_at=88 AND available AND port=20003 AND password=printf('%044d',1) FROM exit_links WHERE id=10",
+		"SELECT json_extract(route_policy,'$.default')='direct' AND json_extract(route_policy,'$.rules[0].target')='s:3' AND json_extract(route_policy,'$.rules[0].match.presets[0]')='ai' FROM inbounds WHERE id=1",
+		"SELECT json_extract(route_policy,'$.default')='s:1' FROM inbounds WHERE id=2",
+		"SELECT json_extract(route_policy,'$.failure')='block' AND json_extract(route_policy,'$.rules[0].target')='s:3' AND json_extract(route_policy,'$.rules[1].target')='direct' FROM inbounds WHERE id=3",
+		"SELECT json_extract(route_policy,'$.failure')='direct' AND json_extract(route_policy,'$.default')='p:2' FROM inbounds WHERE id=4",
+		"SELECT target='s:3' AND up=16 AND down=16 FROM route_hours WHERE server_id=1",
+		"SELECT target='fallback/s:3' FROM route_hours WHERE server_id=2 AND up=15",
+		"SELECT target='s:3' FROM route_meters WHERE inbound_id=1",
+		"SELECT json_extract(sample,'$.target')=target AND json_extract(sample,'$.revision')=8 FROM target_probes",
 	} {
 		var ok bool
 		if err := conn.QueryRow(q).Scan(&ok); err != nil || !ok {
@@ -416,11 +426,11 @@ func TestAgentMigrationRetainsOfflineExitAndPendingTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := GetSetting(t.Context(), conn, AgentExit)
-	if err != nil || len(cfg.Outbounds) != 1 || cfg.Outbounds[0].External.Host != "proxy.example.org" || cfg.Routes[5].Default != cfg.Outbounds[0].ID {
+	if err != nil || len(cfg.Targets) != 1 || cfg.Targets[0].External.Host != "proxy.example.org" || cfg.Routes[5].Failure != "direct" || cfg.Routes[5].Default != cfg.Targets[0].Target {
 		t.Fatal("lost offline entry", err)
 	}
 	var target string
-	if err := conn.QueryRow("SELECT target FROM route_hours WHERE pending=1 AND up=10 AND down=20").Scan(&target); err != nil || target != fmt.Sprintf("fallback/o%d", cfg.Outbounds[0].ID) {
+	if err := conn.QueryRow("SELECT target FROM route_hours WHERE pending=1 AND up=10 AND down=20").Scan(&target); err != nil || target != "fallback/"+string(cfg.Targets[0].Target) {
 		t.Fatal(target, err)
 	}
 }

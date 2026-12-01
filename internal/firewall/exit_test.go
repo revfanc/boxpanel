@@ -20,8 +20,8 @@ const activeExitTable = `{"nftables":[
 ]}`
 
 func TestExitFirewallStagingAndCleanup(t *testing.T) {
-	old := Plan{ExitPorts: []ExitPort{{20000, "8.8.8.8"}, {20001, "1.0.0.1"}}}
-	next := Plan{ExitPorts: []ExitPort{{20000, "9.9.9.9"}, {20002, "2001:4860:4860::8888"}}}
+	old := Plan{ExitPorts: []ExitPort{{Port: 20000, Source: "8.8.8.8"}, {Port: 20001, Source: "1.0.0.1"}}}
+	next := Plan{ExitPorts: []ExitPort{{Port: 20000, Source: "9.9.9.9"}, {Port: 20002, Source: "2001:4860:4860::8888"}}}
 	staged := MergeExitPorts(old.ExitPorts, next.ExitPorts)
 	if !slices.Equal(staged, []ExitPort{next.ExitPorts[0], next.ExitPorts[1], old.ExitPorts[1]}) {
 		t.Fatal("staging missed old ports or used a stale source")
@@ -66,18 +66,36 @@ func TestExitFirewallStagingAndCleanup(t *testing.T) {
 func TestExitFirewallReadsOnlyExitCountersAndRejectsPortOverlap(t *testing.T) {
 	m, _ := fake(t, []string{"nft"}, cmd(activeExitTable, nil, "nft", "-j", "list", "counters", "inet"))
 	totals, found, err := ReadExitCounters(t.Context(), m.runner)
-	if err != nil || !found || totals != (exitlink.Totals{Up: 21, Down: 50}) {
+	if err != nil || !found || totals.Total != (exitlink.Totals{Up: 21, Down: 50}) {
 		t.Fatal(totals, found, err)
 	}
 	plans := []Plan{
 		{ExitPorts: []ExitPort{{Port: 20000, Source: "0.0.0.0/0"}}},
-		{ExitPorts: []ExitPort{{20000, "8.8.8.8"}, {20000, "9.9.9.9"}}},
-		{ExitPorts: []ExitPort{{20000, "8.8.8.8"}}, Ports: []Port{{20000, "udp"}}},
-		{ExitPorts: []ExitPort{{20000, "8.8.8.8"}}, Ports: []Port{{19999, "udp"}}, Hops: []Hop{{19990, 20004, 19999}}},
+		{ExitPorts: []ExitPort{{Port: 20000, Source: "8.8.8.8"}, {Port: 20000, Source: "9.9.9.9"}}},
+		{ExitPorts: []ExitPort{{Port: 20000, Source: "8.8.8.8"}}, Ports: []Port{{20000, "udp"}}},
+		{ExitPorts: []ExitPort{{Port: 20000, Source: "8.8.8.8"}}, Ports: []Port{{19999, "udp"}}, Hops: []Hop{{19990, 20004, 19999}}},
 	}
 	for _, plan := range plans {
 		if err := plan.Validate(); err == nil {
 			t.Fatalf("accepted unsafe exit plan %+v", plan)
 		}
+	}
+}
+
+func TestPerLinkForwardCounters(t *testing.T) {
+	ports := []ExitPort{{Port: 20000, Source: "8.8.8.8", LinkID: 42}}
+	batch, err := exitBatch([]byte(activeExitTable), ports, true)
+	if err != nil || !strings.Contains(batch, "meta mark 0xb9004e20 ct mark set meta mark counter name forward_up counter name forward_up_42") || !strings.Contains(batch, "counter name forward_down counter name forward_down_42") {
+		t.Fatal("missing listener accounting rules", err, batch)
+	}
+	state := strings.Replace(activeExitTable, "\n]}", `,{"counter":{"family":"inet","table":"boxpanel_exit","name":"forward_up_42","bytes":13}},{"counter":{"family":"inet","table":"boxpanel_exit","name":"forward_down_42","bytes":9}}]}`, 1)
+	m, _ := fake(t, []string{"nft"}, cmd(state, nil, "nft", "-j", "list", "counters", "inet"))
+	got, found, err := ReadExitCounters(t.Context(), m.runner)
+	if err != nil || !found || got.Links[42] != (exitlink.Totals{Up: 13, Down: 9}) || got.Total != (exitlink.Totals{Up: 21, Down: 50}) {
+		t.Fatal("invalid separated totals", got, err)
+	}
+	batch, err = exitBatch([]byte(state), nil, true)
+	if err != nil || !strings.Contains(batch, "delete counter inet boxpanel_exit forward_down_42") || strings.Contains(batch, "delete counter inet boxpanel_exit forward_up\n") {
+		t.Fatal("retired counters", batch, err)
 	}
 }

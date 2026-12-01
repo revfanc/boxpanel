@@ -51,7 +51,7 @@
     {
       "username": "fixture",
       "type": "http",
-      "tag": "bp-exit-probe-71-3",
+      "tag": "bp-exit-probe-p:71-3",
       "server": "proxy.example.org",
       "server_port": 8080,
       "password": "fixture-proxy-pass",
@@ -66,7 +66,7 @@
       "username": "fixture",
       "routing_mark": 3070230529,
       "type": "http",
-      "tag": "bp-route-71-u1",
+      "tag": "bp-route-p:71-u1",
       "server": "proxy.example.org",
       "server_port": 8080,
       "password": "fixture-proxy-pass",
@@ -90,7 +90,7 @@
         ]
       },
       {
-        "outbound": "bp-route-71-u1",
+        "outbound": "bp-route-p:71-u1",
         "action": "route",
         "type": "logical",
         "mode": "and",

@@ -149,8 +149,8 @@ func prepareTableRebuild(ctx context.Context, conn *sql.Conn) (func(), error) {
 func applyMigration(ctx context.Context, tx *sql.Tx, name, script string) error {
 	var tables string
 	switch name {
-	case "migrations/0023_global_outbounds.sql":
-		return migrateOutbounds(ctx, tx, script)
+	case "migrations/0023_exit_targets.sql":
+		return migrateExitTargets(ctx, tx, script)
 	case serversMigration:
 		tables = "('inbounds','server_traffic_samples','alert_events')"
 	case agentsMigration:

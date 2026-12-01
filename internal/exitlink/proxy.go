@@ -8,8 +8,8 @@ import (
 	"github.com/revfanc/boxpanel/internal/reality"
 )
 
-// Proxy is private to the entry server. Panel responses use a separate view.
-type Proxy struct {
+// ProxyEndpoint is private to the entry server. Panel responses use a separate view.
+type ProxyEndpoint struct {
 	Type     string `json:"type"`
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
@@ -17,7 +17,7 @@ type Proxy struct {
 	Password string `json:"password,omitempty"`
 }
 
-func (p Proxy) Validate() error {
+func (p ProxyEndpoint) Validate() error {
 	if p.Type != "socks5" && p.Type != "http" && p.Type != "https" {
 		return errors.New("invalid proxy protocol")
 	}

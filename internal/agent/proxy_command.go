@@ -13,9 +13,9 @@ import (
 var ErrProxyBusy = errors.New("a proxy test is already pending")
 
 type ProxyTestCommand struct {
-	ID    string             `json:"id"`
-	Proxy *exitlink.Proxy    `json:"proxy,omitempty"`
-	Via   *exitlink.Instance `json:"via,omitempty"`
+	ID    string                  `json:"id"`
+	Proxy *exitlink.ProxyEndpoint `json:"proxy,omitempty"`
+	Via   *exitlink.Instance      `json:"via,omitempty"`
 }
 
 type ProxyTestResult struct {
@@ -28,7 +28,7 @@ type pendingProxyTest struct {
 	result  chan string
 }
 
-func (m *Master) TestNodeOutbound(ctx context.Context, id int64, proxy *exitlink.Proxy, via *exitlink.Instance) (netip.Addr, error) {
+func (m *Master) TestNodeOutbound(ctx context.Context, id int64, proxy *exitlink.ProxyEndpoint, via *exitlink.Instance) (netip.Addr, error) {
 	token, err := auth.RandomToken(16)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("create proxy test ID: %w", err)

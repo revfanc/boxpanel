@@ -29,28 +29,51 @@ type legacyRoute struct {
 	}
 }
 
-func (p legacyRoute) convert(id func(string) int64) exitlink.RoutePolicy {
-	out := exitlink.RoutePolicy{Default: id(p.Default), Rules: []exitlink.RouteStep{}}
-	for _, r := range p.Rules {
-		out.Rules = append(out.Rules, exitlink.RouteStep{Match: r.Match, Outbound: id(r.Outbound)})
+func (p legacyRoute) convert(resolve func(string) (exitlink.Target, string)) exitlink.RoutePolicy {
+	var failure string
+	pick := func(name string) exitlink.Target {
+		t, f := resolve(name)
+		if f != "" {
+			if failure == "" {
+				failure = f
+			} else if failure != f {
+				failure = exitlink.Block
+			}
+		}
+		return t
 	}
+	out := exitlink.RoutePolicy{Default: pick(p.Default), Rules: []exitlink.RouteStep{}}
+	for _, r := range p.Rules {
+		out.Rules = append(out.Rules, exitlink.RouteStep{Match: r.Match, Target: pick(r.Outbound)})
+	}
+	if failure == "" {
+		failure = exitlink.Block
+	}
+	out.Failure = failure
 	return out
 }
-func inheritedRoute(id int64, mode string, match exitlink.Rules) exitlink.RoutePolicy {
-	p := exitlink.RoutePolicy{Rules: []exitlink.RouteStep{}}
+func inheritedRoute(t exitlink.Target, failure, mode string, match exitlink.Rules) exitlink.RoutePolicy {
+	p := exitlink.RoutePolicy{Default: exitlink.Direct, Failure: failure, Rules: []exitlink.RouteStep{}}
 	if mode == "all" {
-		p.Default = id
+		p.Default = t
 	} else if len(match.Domains)+len(match.DomainSuffixes)+len(match.Presets) > 0 {
-		p.Rules = append(p.Rules, exitlink.RouteStep{Match: match, Outbound: id})
+		p.Rules = append(p.Rules, exitlink.RouteStep{Match: match, Target: t})
 	}
 	return p
 }
+func sourceTarget(name string, server bool) exitlink.Target {
+	if server {
+		return exitlink.ServerTarget(migrationSource(name))
+	}
+	return exitlink.ProxyTarget(migrationSource(name))
+}
 func migrateExitMirror(ctx context.Context, tx *sql.Tx) error {
 	type dial struct {
-		exitlink.Revision
+		ID                                     int64 `json:"id"`
+		Version                                int64 `json:"revision"`
 		Name, Address, Password, Failure, Mode string
 		Port                                   int
-		External                               *exitlink.Proxy `json:"external_proxy"`
+		External                               *exitlink.ProxyEndpoint `json:"external_proxy"`
 		Rules                                  exitlink.Rules
 	}
 	var old struct {
@@ -75,27 +98,33 @@ func migrateExitMirror(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	resolve := func(name string) int64 {
+	known := map[string]dial{}
+	resolve := func(name string) (exitlink.Target, string) {
 		if name == "direct" {
-			return 0
+			return exitlink.Direct, ""
 		}
 		if name == "default" {
 			name = ""
 		}
-		return migrationSource(name)
+		d, ok := known[name]
+		if !ok {
+			return exitlink.Direct, ""
+		}
+		return sourceTarget(name, d.External == nil), d.Failure
 	}
 	paths := old.Named
 	if old.Outgoing != nil {
 		paths = append(paths, *old.Outgoing)
 	}
 	for _, d := range paths {
-		id := migrationSource(d.Name)
-		kind := "managed"
+		known[d.Name] = d
+		id := sourceTarget(d.Name, d.External == nil)
+		kind := "server"
 		if d.External != nil {
 			kind = d.External.Type
 			d.Port = 0
 		}
-		out.Outbounds = append(out.Outbounds, exitlink.Instance{Revision: exitlink.Revision{ID: id, Version: d.Version}, Kind: kind, Address: d.Address, Password: d.Password, Port: d.Port, External: d.External, Failure: d.Failure})
+		out.Targets = append(out.Targets, exitlink.Instance{Revision: exitlink.Revision{Target: id, Version: d.Version}, Kind: kind, Address: d.Address, Password: d.Password, Port: d.Port, External: d.External})
 		if _, err := tx.ExecContext(ctx, "INSERT INTO migration_targets VALUES(?,?,?)", local, d.Name, id); err != nil {
 			return err
 		}
@@ -106,7 +135,7 @@ func migrateExitMirror(ctx context.Context, tx *sql.Tx) error {
 			err = tx.QueryRowContext(ctx, "SELECT sample FROM old_outbound_probes WHERE link_id=?", d.ID).Scan(&sample)
 		}
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO outbound_probes(outbound_id,sample) VALUES(?,json_set(json_remove(?,'$.id'),'$.outbound_id',?))`, id, sample, id)
+			_, err = tx.ExecContext(ctx, `INSERT INTO target_probes(target,sample) VALUES(?,json_set(json_remove(?,'$.id'),'$.target',?))`, id, sample, id)
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -125,7 +154,7 @@ func migrateExitMirror(ctx context.Context, tx *sql.Tx) error {
 		if p, ok := old.Routes[in]; ok {
 			out.Routes[in] = p.convert(resolve)
 		} else if d := old.Outgoing; d != nil {
-			out.Routes[in] = inheritedRoute(migrationSource(""), d.Mode, d.Rules)
+			out.Routes[in] = inheritedRoute(sourceTarget("", d.External == nil), d.Failure, d.Mode, d.Rules)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -156,7 +185,7 @@ func migrateMeterSources(ctx context.Context, tx *sql.Tx) error {
 		if name == "default" {
 			name = ""
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO migration_targets VALUES(?,?,?)", server, name, migrationSource(name)); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO migration_targets VALUES(?,?,?)", server, name, sourceTarget(name, false)); err != nil {
 			return err
 		}
 	}
@@ -164,21 +193,22 @@ func migrateMeterSources(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	rows.Close()
-	rows, err = tx.QueryContext(ctx, "SELECT entry,name,id FROM migration_targets WHERE entry>0")
+	rows, err = tx.QueryContext(ctx, "SELECT entry,name,target FROM migration_targets WHERE entry>0")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var entry, id int64
+		var entry int64
+		var id exitlink.Target
 		var name string
 		if err := rows.Scan(&entry, &name, &id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO migration_source_names VALUES(?,?,?)", entry, name, migrationSource(name)); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO migration_source_names VALUES(?,?,?)", entry, name, sourceTarget(name, false)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO meter_sources(server_id,source_id,outbound_id) VALUES(?,?,?)", entry, migrationSource(name), id); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO meter_sources(server_id,source,target) VALUES(?,?,?),(?,?,?)", entry, sourceTarget(name, false), id, entry, sourceTarget(name, true), id); err != nil {
 			return err
 		}
 	}

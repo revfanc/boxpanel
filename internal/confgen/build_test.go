@@ -89,6 +89,22 @@ func TestServerGolden(t *testing.T) {
 				User{ID: 8, Name: "expired", Enabled: true, ExpireAt: o.Now.Unix() - 1},
 			)
 		}},
+		{"unavailable_targets", func(s *Snapshot, o *Options) {
+			s.Exit.Targets = []exitlink.Instance{{Revision: exitlink.Revision{Target: "s:5", Version: 3}, Kind: "server", Unavailable: true},
+				{Revision: exitlink.Revision{Target: "p:5", Version: 9}, Kind: "https", Unavailable: true}}
+			rules := []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"media.example.org"}}, Target: "p:5"}}
+			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: {Default: "s:5", Rules: rules, Failure: exitlink.Block}, 2: {Default: "s:5", Rules: rules, Failure: exitlink.Fallback}}
+			o.RouteMeters = map[MeterKey]int64{}
+			for i, k := range MeterKeys(*s, o.Now.Unix()) {
+				if k.InboundID != 2 || !strings.HasPrefix(k.Target, "fallback/") {
+					t.Fatalf("unexpected unavailable target meter %+v", k)
+				}
+				o.RouteMeters[k] = int64(i + 1)
+			}
+			if len(o.RouteMeters) != 4 {
+				t.Fatal("missing per-inbound fallback meters")
+			}
+		}},
 		{"bt_off", func(s *Snapshot, _ *Options) { s.BlockBittorrent = false }},
 		{"hy2_options", func(s *Snapshot, _ *Options) {
 			s.Inbounds = s.Inbounds[:1]
@@ -100,32 +116,32 @@ func TestServerGolden(t *testing.T) {
 	for _, name := range []string{"managed_route", "ordered_routes", "chained_socks5", "external_http", "external_https", "chained_fallback", "chained_blocked", "route_meters"} {
 		cases = append(cases, goldenCase{name, func(s *Snapshot, o *Options) {
 			s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
-			hop := exitlink.Instance{Revision: exitlink.Revision{ID: 32, Version: 1}, Kind: "managed", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32)), Failure: "block"}
-			s.Exit.Outbounds = []exitlink.Instance{hop}
-			p := exitlink.RoutePolicy{Default: hop.ID}
+			hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:32", Version: 1}, Kind: "server", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32))}
+			s.Exit.Targets = []exitlink.Instance{hop}
+			p := exitlink.RoutePolicy{Default: hop.Target}
 			switch name {
 			case "managed_route":
 				s.Exit.Incoming = []exitlink.Inbound{{ID: 34, Source: "2001:db8::2", Port: 20001, Password: hop.Password}}
 			case "ordered_routes":
 				s.PresetRules = map[string]exitlink.DestinationRules{"ai": {Domains: []string{"ai.example.org"}, Prefixes: []string{"203.0.113.5/32"}}}
-				p = exitlink.RoutePolicy{Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.example.org"}}, Outbound: 0}, {Match: exitlink.Rules{Presets: []string{"ai"}}, Outbound: 32}}}
+				p = exitlink.RoutePolicy{Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.example.org"}}, Target: exitlink.Direct}, {Match: exitlink.Rules{Presets: []string{"ai"}}, Target: hop.Target}}}
 			default:
 				kind := "socks5"
-				via := hop.ID
+				via := hop.Target
 				if name == "external_http" || name == "external_https" {
 					kind = strings.TrimPrefix(name, "external_")
-					via = 0
-					s.Exit.Outbounds = nil
+					via = ""
+					s.Exit.Targets = nil
 				}
-				ext := exitlink.Instance{Revision: exitlink.Revision{ID: 71, Version: 3}, Kind: kind, External: &exitlink.Proxy{Type: kind, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}, Via: via, Failure: "block"}
+				ext := exitlink.Instance{Revision: exitlink.Revision{Target: "p:71", Version: 3}, Kind: kind, External: &exitlink.ProxyEndpoint{Type: kind, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}, Via: via}
 				if name == "chained_fallback" {
-					ext.Failure = "direct"
+					p.Failure = "direct"
 				}
 				if name == "chained_fallback" || name == "chained_blocked" {
-					s.Probes = map[int64]exitlink.Probe{32: {ID: 32, Version: 1, PolicyDown: true}}
+					s.Probes = map[exitlink.Target]exitlink.Probe{hop.Target: {Target: hop.Target, Version: 1, PolicyDown: true}}
 				}
-				s.Exit.Outbounds = append(s.Exit.Outbounds, ext)
-				p.Default = ext.ID
+				s.Exit.Targets = append(s.Exit.Targets, ext)
+				p.Default = ext.Target
 			}
 			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: p}
 			if name == "route_meters" {
@@ -179,11 +195,11 @@ func compareGolden(t *testing.T, name string, actual []byte) {
 }
 
 func TestDraftProbeGolden(t *testing.T) {
-	hop := exitlink.Instance{Revision: exitlink.Revision{ID: 5, Version: 1}, Kind: "managed", Failure: "block", Address: "8.8.8.8", Port: 20005, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))}
-	proxy := exitlink.Proxy{Type: "https", Host: "proxy.example.org", Port: 443, Username: "fixture", Password: "fixture-password"}
+	hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:5", Version: 1}, Kind: "server", Address: "8.8.8.8", Port: 20005, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))}
+	proxy := exitlink.ProxyEndpoint{Type: "https", Host: "proxy.example.org", Port: 443, Username: "fixture", Password: "fixture-password"}
 	for _, test := range []struct {
 		name  string
-		proxy *exitlink.Proxy
+		proxy *exitlink.ProxyEndpoint
 	}{{"probe_managed", nil}, {"probe_chained_https", &proxy}} {
 		t.Run(test.name, func(t *testing.T) {
 			raw, err := ProbeConfig(test.proxy, hop)

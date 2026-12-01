@@ -1,4 +1,4 @@
-package outbound
+package exitservice
 
 import (
 	"context"
@@ -18,7 +18,7 @@ func (s Service) TestListener(ctx context.Context, tx *sql.Tx, entry, target int
 	var lease Lease
 	var source string
 	var capable, busy bool
-	err := tx.QueryRowContext(ctx, "SELECT exit_address,is_local OR protocol>=?,EXISTS(SELECT 1 FROM outbound_tests WHERE entry_id=s.id) FROM servers s WHERE id=? AND status<>'removed'", exitlink.GlobalOutboundProtocol, entry).Scan(&source, &capable, &busy)
+	err := tx.QueryRowContext(ctx, "SELECT exit_address,is_local OR protocol>=?,EXISTS(SELECT 1 FROM proxy_tests WHERE entry_id=s.id) FROM servers s WHERE id=? AND status<>'removed'", exitlink.ExitTargetProtocol, entry).Scan(&source, &capable, &busy)
 	if err != nil {
 		return lease, err
 	}
@@ -28,22 +28,22 @@ func (s Service) TestListener(ctx context.Context, tx *sql.Tx, entry, target int
 	if busy {
 		return lease, &Error{Status: 409, Code: "proxy_test_busy", Hint: "请等待此入口已有的测试结束。"}
 	}
-	hop, err := s.managedEndpoint(ctx, tx, entry, target, source, false)
+	hop, err := s.managedEndpoint(ctx, tx, entry, target, source)
 	if err != nil {
 		return lease, err
 	}
 	lease.Hop, lease.Target = hop, target
-	if err := tx.QueryRowContext(ctx, "INSERT INTO outbound_tests(entry_id,exit_id,port,password,expires_at) VALUES(?,?,?,?,?) RETURNING id", entry, target, hop.Port, hop.Password, time.Now().Add(3*time.Minute).Unix()).Scan(&lease.ID); err != nil {
+	if err := tx.QueryRowContext(ctx, "INSERT INTO proxy_tests(entry_id,exit_id,port,password,expires_at) VALUES(?,?,?,?,?) RETURNING id", entry, target, hop.Port, hop.Password, time.Now().Add(3*time.Minute).Unix()).Scan(&lease.ID); err != nil {
 		return lease, err
 	}
 	err = tx.QueryRowContext(ctx, "SELECT iif(is_local,0,desired_generation) FROM servers WHERE id=?", target).Scan(&lease.Generation)
 	return lease, err
 }
 func ReleaseTest(ctx context.Context, tx *sql.Tx, id int64) error {
-	_, err := tx.ExecContext(ctx, "DELETE FROM outbound_tests WHERE id=?", id)
+	_, err := tx.ExecContext(ctx, "DELETE FROM proxy_tests WHERE id=?", id)
 	return err
 }
 func ExpireTests(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	_, err := tx.ExecContext(ctx, "DELETE FROM outbound_tests WHERE expires_at<=?", now.Unix())
+	_, err := tx.ExecContext(ctx, "DELETE FROM proxy_tests WHERE expires_at<=?", now.Unix())
 	return err
 }

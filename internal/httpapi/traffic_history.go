@@ -113,7 +113,7 @@ func readTrafficHistory(ctx context.Context, tx *sql.Tx, personal bool, id int64
 			return series, err
 		}
 		if metric == "outbound" {
-			rows, err := tx.QueryContext(ctx, "SELECT 'o'||id,name FROM outbounds")
+			rows, err := tx.QueryContext(ctx, "SELECT 's:'||id,name FROM servers UNION ALL SELECT 'p:'||id,name FROM proxies")
 			if err != nil {
 				return series, err
 			}

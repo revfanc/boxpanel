@@ -15,7 +15,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/exitlink"
-	"github.com/revfanc/boxpanel/internal/outbound"
+	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/reality"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
@@ -127,9 +127,9 @@ func setRoute(input inboundInput, in *inboundRecord) error {
 	}
 	var policy exitlink.RoutePolicy
 	if strictObject(input.RoutePolicy, &policy) != nil || policy.Normalize() != nil {
-		return invalid("route_policy", "请选择出站。每条规则须填写域名或选择预设，最多 32 条。")
+		return invalid("route_policy", "请选择有效的出口目标和故障策略，每条规则须填写域名或选择预设，最多 32 条。")
 	}
-	if policy.Default == 0 && len(policy.Rules) == 0 {
+	if policy.Default == exitlink.Direct && policy.Failure == exitlink.Block && len(policy.Rules) == 0 {
 		in.RoutePolicy = nil
 		return nil
 	}
@@ -228,7 +228,7 @@ func (a *api) writeInbound(w http.ResponseWriter, r *http.Request, local bool, m
 	if local {
 		return a.applyResource(w, r, mutate)
 	}
-	mode, err := a.changeOutbounds(r.Context(), mutate)
+	mode, err := a.changeExits(r.Context(), mutate)
 	if err != nil {
 		a.resourceError(w, err)
 		return false
@@ -236,12 +236,12 @@ func (a *api) writeInbound(w http.ResponseWriter, r *http.Request, local bool, m
 	w.Header().Set("X-Boxpanel-Apply", mode)
 	return true
 }
-func (a *api) changeOutbounds(ctx context.Context, mutate singbox.Mutation) (string, error) {
+func (a *api) changeExits(ctx context.Context, mutate singbox.Mutation) (string, error) {
 	conn, err := a.writeDB()
 	if err != nil {
 		return "", err
 	}
-	applied, err := outbound.Change(ctx, conn, mutate, a.opts.Applier)
+	applied, err := exitservice.Change(ctx, conn, mutate, a.opts.Applier)
 	if !applied {
 		return "queued", err
 	}
@@ -348,6 +348,9 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 		if err := setRoute(input, &in); err != nil {
 			return err
 		}
+		if err := exitservice.ValidateSelection(ctx, tx, server.id, false, nil, in.RoutePolicy); err != nil {
+			return err
+		}
 		if err := validateInbound(in, server.local); err != nil {
 			return err
 		}
@@ -372,7 +375,7 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := a.outboundService().Reconcile(ctx, tx, server.id); err != nil {
+		if err := a.exitService().Reconcile(ctx, tx, server.id); err != nil {
 			return err
 		}
 		result, err = publicInbound(in)
@@ -448,7 +451,7 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 			if _, err := tx.ExecContext(ctx, "DELETE FROM inbounds WHERE id=?", id); err != nil {
 				return fmt.Errorf("delete inbound: %w", err)
 			}
-			if err := a.outboundService().Reconcile(ctx, tx, source.id); err != nil {
+			if err := a.exitService().Reconcile(ctx, tx, source.id); err != nil {
 				return err
 			}
 			if !source.local {
@@ -468,6 +471,9 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 			return err
 		}
 		if err := setRoute(input, &in); err != nil {
+			return err
+		}
+		if err := exitservice.ValidateSelection(ctx, tx, target.id, target.id != source.id, previous.RoutePolicy, in.RoutePolicy); err != nil {
 			return err
 		}
 		if err := validateInbound(in, target.local); err != nil {
@@ -494,11 +500,11 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 			return fmt.Errorf("update inbound: %w", err)
 		}
 		if target.id != source.id {
-			if err := a.outboundService().Reconcile(ctx, tx, source.id); err != nil {
+			if err := a.exitService().Reconcile(ctx, tx, source.id); err != nil {
 				return err
 			}
 		}
-		if err := a.outboundService().Reconcile(ctx, tx, target.id); err != nil {
+		if err := a.exitService().Reconcile(ctx, tx, target.id); err != nil {
 			return err
 		}
 		result, err = publicInbound(in)

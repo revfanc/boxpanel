@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/revfanc/boxpanel/internal/confgen"
-	"github.com/revfanc/boxpanel/internal/singbox"
 	"io"
 	"net"
 	"net/http"
@@ -17,18 +15,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
 var ErrProxyTest = errors.New("external proxy test failed")
 
 // Only fixed HTTPS echo services are queried. Do not propagate transport
 // errors: they can include the proxy URL and its credentials.
-func TestProxy(ctx context.Context, p exitlink.Proxy) (netip.Addr, error) {
+func TestProxy(ctx context.Context, p exitlink.ProxyEndpoint) (netip.Addr, error) {
 	return probeProxy(ctx, p, &http.Transport{DialContext: dialPublicProxy}, []string{"https://api.ipify.org", "https://icanhazip.com"})
 }
 
-func probeProxy(ctx context.Context, p exitlink.Proxy, tr *http.Transport, targets []string) (netip.Addr, error) {
+func probeProxy(ctx context.Context, p exitlink.ProxyEndpoint, tr *http.Transport, targets []string) (netip.Addr, error) {
 	if err := p.Validate(); err != nil {
 		return netip.Addr{}, ErrProxyTest
 	}
@@ -84,7 +84,7 @@ func dialPublicProxy(ctx context.Context, network, address string) (net.Conn, er
 
 // TestOutbound uses the same detour as user traffic. Credentials travel on
 // stdin, outside process arguments and diagnostic output.
-func TestOutbound(ctx context.Context, binary string, p *exitlink.Proxy, via *exitlink.Instance) (netip.Addr, error) {
+func TestOutbound(ctx context.Context, binary string, p *exitlink.ProxyEndpoint, via *exitlink.Instance) (netip.Addr, error) {
 	if via == nil {
 		if p == nil {
 			return netip.Addr{}, ErrProxyTest

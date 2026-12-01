@@ -61,15 +61,15 @@ func TestTrafficLoopback(t *testing.T) {
 		if _, err := (host.Native{}).Run(t.Context(), "ip", "addr", "add", "93.184.216.34/32", "dev", "lo"); err != nil {
 			t.Fatal(err)
 		}
-		revision := exitlink.Revision{ID: 1, Version: 1}
+		revision := exitlink.Revision{Target: "p:1", Version: 1}
 		down := false
-		f.snapshot.Exit.Outbounds = []exitlink.Instance{{Kind: "http", Revision: revision, External: &exitlink.Proxy{Type: "http", Host: "93.184.216.34", Port: 1}, Failure: exitlink.Fallback}}
-		f.snapshot.Exit.Routes = map[int64]exitlink.RoutePolicy{2: {Default: 1}}
-		f.snapshot.Probes = map[int64]exitlink.Probe{1: {ID: 1, Version: 1, Available: &down, PolicyDown: true}}
+		f.snapshot.Exit.Targets = []exitlink.Instance{{Kind: "http", Revision: revision, External: &exitlink.ProxyEndpoint{Type: "http", Host: "93.184.216.34", Port: 1}}}
+		f.snapshot.Exit.Routes = map[int64]exitlink.RoutePolicy{2: {Default: revision.Target, Failure: exitlink.Fallback}}
+		f.snapshot.Probes = map[exitlink.Target]exitlink.Probe{revision.Target: {Target: revision.Target, Version: 1, Available: &down, PolicyDown: true}}
 		f.options.RouteMeters = map[confgen.MeterKey]int64{}
 		plan := firewall.Plan{TrafficUsers: []int64{1}}
 		for _, k := range confgen.MeterKeys(f.snapshot, f.options.Now.Unix()) {
-			if (k.InboundID == 1 && k.Target != "direct") || (k.InboundID == 2 && k.Target != "fallback/o1") {
+			if (k.InboundID == 1 && k.Target != "direct") || (k.InboundID == 2 && k.Target != "fallback/p:1") {
 				t.Fatal("incorrect route outcome", k)
 			}
 			f.options.RouteMeters[k] = k.InboundID

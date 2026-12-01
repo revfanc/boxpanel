@@ -74,8 +74,7 @@ func TestChangedNodeIPReceivesLogLeaseAndNewExit(t *testing.T) {
 	if readLogs().Ready {
 		t.Fatal("offline node supplied logs without a heartbeat")
 	}
-	f.call(t, "POST", "outbounds", `{"kind":"managed","name":"edge","exit_id":2}`, 201)
-	const inbound = `{"protocol":"hysteria2","route_policy":{"default":1}}`
+	const inbound = `{"protocol":"hysteria2","route_policy":{"default":"s:2"}}`
 	f.call(t, "POST", "inbounds", inbound, 422)
 
 	// The same node key, database and master URL reconnect from the new peer.
@@ -93,11 +92,11 @@ func TestChangedNodeIPReceivesLogLeaseAndNewExit(t *testing.T) {
 		t.Fatal("incremental logs stopped during exit creation")
 	}
 	out, err := db.ReadLocalExit(ctx, f.conn)
-	if err != nil || len(out.Outbounds) != 1 || out.Outbounds[0].Address != "8.8.4.4" || out.Outbounds[0].Port != exitlink.PortFirst+1 {
+	if err != nil || len(out.Targets) != 1 || out.Targets[0].Address != "8.8.4.4" || out.Targets[0].Port != exitlink.PortFirst+1 {
 		t.Fatal("entry did not use the new address and fresh port inventory", err)
 	}
 	in, err := db.ReadLocalExit(ctx, node.Writer)
-	if err != nil || len(in.Incoming) != 1 || in.Incoming[0].Password != out.Outbounds[0].Password || in.Incoming[0].Port != out.Outbounds[0].Port || in.Incoming[0].Source != "9.9.9.9" {
+	if err != nil || len(in.Incoming) != 1 || in.Incoming[0].Password != out.Targets[0].Password || in.Incoming[0].Port != out.Targets[0].Port || in.Incoming[0].Source != "9.9.9.9" {
 		t.Fatal("node did not apply the new exit", err)
 	}
 	f.call(t, "DELETE", lease, "", 204)

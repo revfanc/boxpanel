@@ -106,19 +106,19 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 	for _, in := range s.Exit.Incoming {
 		secrets = append(secrets, in.Password)
 	}
-	for _, out := range s.Exit.Outbounds {
+	for _, out := range s.Exit.Targets {
 		secrets = append(secrets, out.Password)
 		if out.External != nil {
 			secrets = append(secrets, out.External.Password)
 		}
-		p, err := db.ReadProbe(ctx, tx, out.ID)
+		p, err := db.ReadProbe(ctx, tx, out.Target)
 		if err != nil {
 			return s, secrets, err
 		}
 		if s.Probes == nil {
-			s.Probes = make(map[int64]exitlink.Probe)
+			s.Probes = make(map[exitlink.Target]exitlink.Probe)
 		}
-		s.Probes[out.ID] = p
+		s.Probes[out.Target] = p
 	}
 	return s, secrets, err
 }
@@ -143,7 +143,7 @@ func planFor(s confgen.Snapshot) (firewall.Plan, error) {
 		p.Ports = append(p.Ports, firewall.Port{Port: in.Port, Proto: proto})
 	}
 	for _, in := range s.Exit.Incoming {
-		p.ExitPorts = append(p.ExitPorts, firewall.ExitPort{Port: in.Port, Source: in.Source})
+		p.ExitPorts = append(p.ExitPorts, firewall.ExitPort{LinkID: in.ID, Port: in.Port, Source: in.Source})
 	}
 	return p, p.Validate()
 }

@@ -1,4 +1,4 @@
-// Package exitlink defines global outbound definitions and the private dial configuration shared between
+// Package exitlink defines exit targets and the private dial configuration shared between
 // the main panel, its agents and the sing-box configuration generator.
 package exitlink
 
@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	Method        = "2022-blake3-aes-256-gcm"
-	InboundPrefix = "bp.exit-in."
-	ForwardTag    = "bp-exit-forward"
-	probeTag      = "bp-exit-probe"
-	PortFirst     = 20000
-	PortLast      = 29999
+	Method           = "2022-blake3-aes-256-gcm"
+	InboundPrefix    = "bp.exit-in."
+	ForwardTag       = "bp-exit-forward"
+	probeTag         = "bp-exit-probe"
+	TestListenerBase = 1 << 52
+	PortFirst        = 20000
+	PortLast         = 29999
 
 	Block        = "block"
 	Fallback     = "direct"
@@ -90,12 +91,12 @@ func sortedUnique(values []string) []string {
 }
 
 type Revision struct {
-	ID      int64 `json:"id"`
-	Version int64 `json:"revision"`
+	Target  Target `json:"target"`
+	Version int64  `json:"revision"`
 }
 
 func (r Revision) ProbeTag() string {
-	return probeTag + "-" + strconv.FormatInt(r.ID, 10) + "-" + strconv.FormatInt(r.Version, 10)
+	return probeTag + "-" + string(r.Target) + "-" + strconv.FormatInt(r.Version, 10)
 }
 
 type Inbound struct {
@@ -105,32 +106,30 @@ type Inbound struct {
 	Password string `json:"password"`
 }
 
-// Outbound is a global definition. Proxy credentials are private to the controller.
-type Outbound struct {
-	ID                  int64
-	Name, Kind, Failure string
-	ExitID, ViaID       int64
-	External            *Proxy
+// Proxy is the controller's saved external proxy.
+type Proxy struct {
+	ID, ViaServerID int64
+	Name            string
+	External        *ProxyEndpoint
 }
 
-// Instance is the entry-specific dial configuration. ID is the global outbound ID.
 type Instance struct {
 	Revision
-	Kind     string `json:"kind"`
-	External *Proxy `json:"proxy,omitempty"`
-	Address  string `json:"address,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	Password string `json:"password,omitempty"`
-	Via      int64  `json:"via,omitempty"`
-	Failure  string `json:"failure"`
+	Kind        string         `json:"kind"`
+	External    *ProxyEndpoint `json:"proxy,omitempty"`
+	Address     string         `json:"address,omitempty"`
+	Port        int            `json:"port,omitempty"`
+	Password    string         `json:"password,omitempty"`
+	Via         Target         `json:"via,omitempty"`
+	Unavailable bool           `json:"unavailable,omitempty"`
 }
 type Configuration struct {
-	Outbounds []Instance            `json:"outbounds,omitempty"`
-	Routes    map[int64]RoutePolicy `json:"routes,omitempty"`
-	Incoming  []Inbound             `json:"incoming,omitempty"`
+	Targets  []Instance            `json:"targets,omitempty"`
+	Routes   map[int64]RoutePolicy `json:"routes,omitempty"`
+	Incoming []Inbound             `json:"incoming,omitempty"`
 }
 
-func (c Configuration) Empty() bool { return len(c.Outbounds)+len(c.Routes)+len(c.Incoming) == 0 }
+func (c Configuration) Empty() bool { return len(c.Targets)+len(c.Routes)+len(c.Incoming) == 0 }
 func (i Inbound) Validate() error {
 	if i.ID <= 0 {
 		return errors.New("invalid exit inbound identity")
@@ -139,20 +138,26 @@ func (i Inbound) Validate() error {
 }
 
 func (o Instance) Validate() error {
-	if o.ID <= 0 || o.Version <= 0 {
-		return errors.New("invalid exit link revision")
+	if !o.Target.Remote() || o.Version <= 0 || (o.Kind == "server") != o.Target.Server() {
+		return errors.New("invalid exit target revision or kind")
 	}
-	if o.Failure != Block && o.Failure != Fallback {
-		return errors.New("invalid outbound failure policy")
+	if o.Kind != "server" && o.Kind != "http" && o.Kind != "https" && o.Kind != "socks5" {
+		return errors.New("invalid exit target kind")
+	}
+	if o.Unavailable {
+		if o.Address != "" || o.External != nil || o.Port != 0 || o.Password != "" || o.Via != "" {
+			return errors.New("unavailable target contains dial parameters")
+		}
+		return nil
 	}
 	if o.External != nil {
-		if o.Kind != o.External.Type || o.Via < 0 {
+		if o.Kind != o.External.Type || o.Via != "" && !o.Via.Server() {
 			return errors.New("invalid external outbound")
 		}
 		if err := o.External.Validate(); err != nil {
 			return err
 		}
-	} else if o.Kind != "managed" || o.Via != 0 {
+	} else if o.Kind != "server" || o.Via != "" {
 		return errors.New("invalid managed outbound")
 	} else if err := validateEndpoint(o.Address, o.Port, o.Password); err != nil {
 		return err
@@ -185,7 +190,7 @@ func NewPassword() (string, error) {
 
 type Probe struct {
 	IPCheckedAt int64  `json:"ip_checked_at,omitempty"`
-	ID          int64  `json:"outbound_id"`
+	Target      Target `json:"target"`
 	Version     int64  `json:"revision"`
 	ExitIP      string `json:"exit_ip,omitempty"`
 	CheckedAt   int64  `json:"checked_at"`
@@ -194,7 +199,7 @@ type Probe struct {
 	PolicyDown  bool   `json:"policy_down,omitempty"`
 }
 
-func (p Probe) Revision() Revision { return Revision{p.ID, p.Version} }
+func (p Probe) Revision() Revision { return Revision{p.Target, p.Version} }
 
 func (p Probe) DownFor(revision Revision) bool {
 	return p.Revision() == revision && p.PolicyDown
@@ -204,7 +209,7 @@ func (p Probe) DownFor(revision Revision) bool {
 // probe recovers immediately.
 func (p Probe) WithResult(revision Revision, now time.Time, success bool) Probe {
 	if p.Revision() != revision {
-		p = Probe{ID: revision.ID, Version: revision.Version}
+		p = Probe{Target: revision.Target, Version: revision.Version}
 	}
 	p.CheckedAt = now.Unix()
 	if success {
