@@ -17,6 +17,7 @@ const navigation = [
   { to: '/', label: zhCN.pages.home, icon: LayoutDashboard },
   { to: '/servers', label: zhCN.pages.servers, icon: Server },
   { to: '/inbounds', label: zhCN.pages.inbounds, icon: Network },
+  { to: '/outbounds', label: zhCN.exitServers.title, icon: Shuffle },
   { to: '/users', label: zhCN.pages.users, icon: Users },
   { to: '/rules', label: zhCN.pages.rules, icon: Shuffle },
   { to: '/settings', label: zhCN.pages.settings, icon: Settings },

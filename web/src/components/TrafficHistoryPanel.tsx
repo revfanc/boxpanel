@@ -36,7 +36,7 @@ export function TrafficHistoryPanel({ scope, id, forwarded = false }: { scope: '
       {(metric === 'inbound' || metric === 'outbound') && <div className="space-y-1">
         <Label htmlFor={field + '-dimension'}>{h.dimension}</Label>
         <ChoiceSelect id={field + '-dimension'} value={dimension || '*'} onChange={v => setDimension(v === '*' ? '' : v)}
-          options={[{ value: '*', label: h.all }, ...(query.data?.dimensions ?? []).map(value => ({value, label: metric === 'outbound' ? outcomeLabel(value) : value}))]} />
+          options={[{ value: '*', label: h.all }, ...(query.data?.dimensions ?? []).map(value => ({value, label: metric === 'outbound' ? outcomeLabel(value,query.data?.outbound_names) : value}))]} />
       </div>}
       <div className="space-y-1">
         <Label htmlFor={field + '-range'}>{h.range}</Label>
@@ -49,10 +49,10 @@ export function TrafficHistoryPanel({ scope, id, forwarded = false }: { scope: '
   </Panel>
 }
 
-function outcomeLabel(value: string): string {
-  if (value.startsWith('fallback/')) return h.fallback + outcomeLabel(value.slice(9))
+function outcomeLabel(value: string,names?:Record<string,string>): string {
+  if (value.startsWith('fallback/')) return h.fallback + outcomeLabel(value.slice(9),names)
   if (value === 'direct') return t.exitServers.directTarget
-  return value === 'default' ? t.exitServers.defaultResource : value
+  return names?.[value] ?? value
 }
 
 function HistoryBars({ data }: { data: TrafficHistory }) {
