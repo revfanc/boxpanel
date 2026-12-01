@@ -248,31 +248,3 @@ func ReadExitCounters(ctx context.Context, runner host.Runner) (ExitCounters, bo
 	}
 	return counters, found, nil
 }
-
-// PurgeExit removes any remaining passive counters after uninstall has stopped
-// the services and closed the port rules.
-func (m *Manager) PurgeExit(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.noop {
-		return nil
-	}
-	if _, err := m.runner.LookPath("nft"); err != nil {
-		return nil
-	}
-	raw, err := m.runner.Run(ctx, "nft", "-j", "list", "ruleset")
-	if err != nil {
-		return err
-	}
-	var rules trafficRuleset
-	if json.Unmarshal(raw, &rules) != nil || rules.NFTables == nil {
-		return fmt.Errorf("invalid nftables exit rule inventory")
-	}
-	for _, obj := range rules.NFTables {
-		if t := obj.Table; t != nil && t.Family == "inet" && t.Name == exitTable {
-			_, err := m.runner.Run(ctx, "nft", "delete", "table", "inet", exitTable)
-			return err
-		}
-	}
-	return nil
-}

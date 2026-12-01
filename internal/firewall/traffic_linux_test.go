@@ -147,4 +147,31 @@ func TestKernelTrafficCounters(t *testing.T) {
 	if len(after) != 2 || after[0].Upload < before[0].Upload || after[0].Download < before[0].Download || after[1].UserID != 3 || after[1].Upload != 0 {
 		t.Fatal("counter reset on sync", before, after)
 	}
+
+	// Normal sync keeps counters available for the final accounting sample.
+	if err := m.syncTraffic(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := ReadRouteCounters(ctx, native)
+	if err != nil || len(retained) != 1 || retained[0].UserID != routes[0].UserID || retained[0].Upload < routes[0].Upload || retained[0].Download < routes[0].Download {
+		t.Fatalf("empty sync lost the retired route counter: %v, %v", retained, err)
+	}
+	for _, name := range []string{exitTable, "unrelated"} {
+		if _, err := native.Run(ctx, "nft", "add", "table", "inet", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := m.PurgeAccounting(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{TrafficTable, exitTable} {
+		if output, err := native.Run(ctx, "nft", "list", "table", "inet", name); !host.ExitCode(err, 1) {
+			t.Fatalf("managed table %s remains or lookup failed: %s, %v", name, output, err)
+		}
+	}
+	if _, err := native.Run(ctx, "nft", "list", "table", "inet", "unrelated"); err != nil {
+		t.Fatalf("unrelated table removed: %v", err)
+	}
 }

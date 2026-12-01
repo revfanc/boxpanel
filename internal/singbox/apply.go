@@ -45,7 +45,6 @@ type FirewallSync interface {
 
 type exitFirewall interface {
 	PrepareExit(context.Context, firewall.Plan, firewall.Plan) error
-	PurgeExit(context.Context) error
 }
 
 type ApplyOptions struct {

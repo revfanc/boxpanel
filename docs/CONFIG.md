@@ -597,7 +597,8 @@ T7.1c 在 Linux 生产每用户出站增加整数 `routing_mark=0xb7000000+ID`�
 `inet boxpanel_traffic` 的 TCP/UDP output 保存用户 meta mark 到 ct mark 并统计上传；
 input 按 ct mark + reply 方向统计下载；两条 filter 链的 mangle 优先级在 conntrack 之后，
 不使用只处理首包的 NAT 链。独立命名计数器在用户集合变化时保留交集、不清零；
-规则引用一次原子替换，启停/恢复/pending/卸载复用现有 Firewall.Sync。
+规则引用一次原子替换，启停、恢复及 pending 处理复用 Firewall.Sync。卸载在两个服务停止后清理端口规则，
+再移除受管计量表及残留路由计数器。
 语法依据 [nftables 官方手册](https://www.netfilter.org/projects/nftables/manpage.html)。
 主控每 10 秒采样、60 秒落库。节点使用相同 nft 规则，每 10 秒采样、30 秒落库并随心跳上报累计值。
 节点的用户集合由主控总量决定，跨配额边界和月度恢复都通过期望状态同步，复用标准 Apply 流程。

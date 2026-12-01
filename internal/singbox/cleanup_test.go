@@ -25,6 +25,35 @@ func (c cleanupController) State(context.Context, string) (ServiceState, error) 
 	return ServiceState{Running: c.running}, nil
 }
 
+type cleanupAccountingFirewall struct {
+	*applyFirewall
+	purgeErr   error
+	purgeCalls int
+}
+
+func (f *cleanupAccountingFirewall) PurgeAccounting(context.Context) error {
+	f.purgeCalls++
+	return f.purgeErr
+}
+
+func TestCleanupFirewallPurgesAccountingWithEmptyPlan(t *testing.T) {
+	f := newApplyFixture(t)
+	f.m.controller = cleanupController{}
+	failure := errors.New("nft delete failed")
+	fw := &cleanupAccountingFirewall{applyFirewall: f.fw, purgeErr: failure}
+	f.m.firewall = fw
+	if err := f.m.CleanupFirewall(t.Context()); !errors.Is(err, failure) {
+		t.Fatalf("cleanup with purge failure = %v", err)
+	}
+	fw.purgeErr = nil
+	if err := f.m.CleanupFirewall(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if fw.purgeCalls != 2 || len(fw.calls) != 2 {
+		t.Fatalf("cleanup sync/purge calls = %d/%d", len(fw.calls), fw.purgeCalls)
+	}
+}
+
 func TestCleanupFirewallIncludesInterruptedAndPanelPorts(t *testing.T) {
 	f := newApplyFixture(t)
 	ctx := context.Background()
