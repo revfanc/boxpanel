@@ -40,16 +40,7 @@ func (m ExitMonitor) ReconcilePublicIPs(ctx context.Context) error {
 			WHERE peer.status<>'removed' AND (instr(coalesce(nullif(peer.public_ip,''),peer.exit_address),':')>0)
 				<> (instr(s.public_ip,':')>0)
 		))`
-	var coreActive *bool
-	if m.CoreActive != nil {
-		coreActive = new(m.CoreActive(ctx))
-	}
 	applyAddresses := func(ctx context.Context, tx *sql.Tx) error {
-		if coreActive != nil {
-			if _, err := tx.ExecContext(ctx, "UPDATE servers SET singbox_active=? WHERE is_local AND singbox_active IS NOT ?", *coreActive, *coreActive); err != nil {
-				return fmt.Errorf("record local exit core state: %w", err)
-			}
-		}
 		_, err := tx.ExecContext(ctx, "UPDATE servers AS s SET exit_address=public_ip WHERE "+pending)
 		if err != nil {
 			return fmt.Errorf("update managed link addresses: %w", err)

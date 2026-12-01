@@ -160,7 +160,7 @@ export interface TrafficHistory {
 }
 export type ExitPreset = 'ai' | 'streaming'
 export type ExitFailure = 'block' | 'direct'
-export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'offline' | 'removed' | 'address_required' | 'stale' | 'upgrade_required' | 'policy_pending'
+export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'removed' | 'address_required' | 'stale' | 'upgrade_required' | 'policy_pending'
 export interface DestinationMatch {presets: ExitPreset[]; domains: string[]; domain_suffixes: string[]}
 export type ProxyProtocol = 'socks5' | 'http' | 'https'
 export interface ExternalProxy {
@@ -171,7 +171,7 @@ export interface ExternalProxy {
   has_password: boolean
 }
 export type ExitTarget = 'direct' | `p:${number}` | `s:${number}`
-export type TargetReason = 'self' | 'via_self' | 'removed' | 'offline' | 'upgrade_required' | 'address_required'
+export type TargetReason = 'self' | 'via_self' | 'removed' | 'upgrade_required' | 'address_required'
 export interface TargetChoice { via_unavailable?: boolean; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
 export interface ExitTargets {direct: 'direct'; servers: TargetChoice[]; proxies: TargetChoice[]}
 export interface InboundRoutePolicy {

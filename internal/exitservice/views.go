@@ -56,7 +56,7 @@ func ProxyView(ctx context.Context, tx *sql.Tx, d exitlink.Proxy) (map[string]an
 	bad := 0
 	for _, v := range vs {
 		switch v.Status {
-		case "unavailable", "stale", "policy_pending", "upgrade_required", "removed", "offline", "address_required":
+		case "unavailable", "stale", "policy_pending", "upgrade_required", "removed", "address_required":
 			bad++
 		}
 	}

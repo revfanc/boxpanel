@@ -31,7 +31,6 @@ type ExitMonitor struct {
 	}
 	DetectIP        sysinfo.IPProbe
 	ManageAddresses bool
-	CoreActive      func(context.Context) bool
 	nextIPProbe     time.Time
 	nextRuleRefresh map[string]time.Time
 	fetchRules      func(context.Context, string) (exitlink.DestinationRules, error)

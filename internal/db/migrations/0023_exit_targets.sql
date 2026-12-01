@@ -20,7 +20,7 @@ CREATE TABLE exit_links (
     entry_id INTEGER NOT NULL REFERENCES servers(id),
     proxy_id INTEGER REFERENCES proxies(id),
     target TEXT GENERATED ALWAYS AS (coalesce('s:'||exit_id,'p:'||proxy_id)) VIRTUAL,
-    unavailable TEXT NOT NULL DEFAULT '',
+    unavailable TEXT NOT NULL DEFAULT '' CHECK(unavailable IN ('','removed','upgrade_required','address_required')),
     state_incident INTEGER NOT NULL DEFAULT 0,
     exit_id INTEGER REFERENCES servers(id),
     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
@@ -157,10 +157,10 @@ DELETE FROM exit_links WHERE NOT EXISTS (
 CREATE VIEW managed_peers AS SELECT entry_id,exit_id FROM exit_links WHERE exit_id IS NOT NULL
  UNION SELECT entry_id,exit_id FROM proxy_tests;
 
+-- Only configuration facts can withdraw dial parameters. Entries probe liveness.
 CREATE VIEW exit_server_state AS SELECT id,exit_address,CASE WHEN status='removed' THEN 'removed'
  WHEN NOT is_local AND protocol<7 THEN 'upgrade_required'
  WHEN exit_address='' THEN 'address_required'
- WHEN (NOT is_local AND status<>'online') OR singbox_active=0 THEN 'offline'
  ELSE '' END reason FROM servers;
 CREATE VIEW exit_instance_state AS SELECT l.id,CASE
  WHEN s.reason<>'' THEN s.reason

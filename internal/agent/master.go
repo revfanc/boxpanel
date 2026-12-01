@@ -50,6 +50,7 @@ type Master struct {
 	// to apply. It shares the transaction and deduplication with local stops.
 	OnStopped          func(context.Context, *sql.Tx, int64, string, time.Time) error
 	OnAvailability     func(ctx context.Context, tx *sql.Tx, id int64, address string, lastSeen, now time.Time, recovered bool) error
+	OnCoreSample       func(ctx context.Context, tx *sql.Tx, id int64, address string, now time.Time, running bool) error
 	ExitApplier        exitservice.Applier
 	OnExitAvailability func(ctx context.Context, tx *sql.Tx, id int64, target exitlink.Target, address string, incident, now time.Time, recovered bool) error
 	Logger             *slog.Logger
@@ -354,9 +355,10 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	now := m.now()
 	var status, address string
 	var lastSeen sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT status,public_host,last_seen_at,coalesce(json_extract(alert_preferences,'$.interface'),''),
+	var lastCoreActive sql.NullBool
+	err = tx.QueryRowContext(ctx, `SELECT status,public_host,last_seen_at,singbox_active,coalesce(json_extract(alert_preferences,'$.interface'),''),
 		(SELECT version FROM servers WHERE is_local=1),auto_upgrade FROM servers WHERE `+agentIdentity, identity.id, identity.publicKey).
-		Scan(&status, &address, &lastSeen, &reply.Interface, &reply.Version, &reply.AutoUpgrade)
+		Scan(&status, &address, &lastSeen, &lastCoreActive, &reply.Interface, &reply.Version, &reply.AutoUpgrade)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reply, ErrUnauthorized
 	}
@@ -385,6 +387,11 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 			}
 		}
 		if err := m.OnAvailability(ctx, tx, identity.id, address, seen, now, true); err != nil {
+			return reply, err
+		}
+	}
+	if m.OnCoreSample != nil && (!in.SingboxActive || (lastCoreActive.Valid && !lastCoreActive.Bool)) {
+		if err := m.OnCoreSample(ctx, tx, identity.id, address, now, in.SingboxActive); err != nil {
 			return reply, err
 		}
 	}
@@ -432,6 +439,7 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	if err := tx.Commit(); err != nil {
 		return reply, fmt.Errorf("commit agent heartbeat: %w", err)
 	}
+	// A heartbeat may change protocol eligibility or retry a pending config change.
 	if err := m.reconcileExitState(ctx); err != nil {
 		return reply, err
 	}
@@ -513,7 +521,7 @@ func (m *Master) MarkOffline(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit offline agents: %w", err)
 	}
-	return m.reconcileExitState(ctx)
+	return nil
 }
 
 func (m *Master) reconcileExitState(ctx context.Context) error {

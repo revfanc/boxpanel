@@ -337,7 +337,7 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 失败使用配置同步中的适用错误码或 `interrupted`。主控只接受匹配当前待处理指令的结果，重放旧结果不影响新指令。
 冻结或退役的只读主控和验证候选地址的探测均不下发日志请求与重启指令。
 
-协议 7 通过签名的 `GET /desired` 定向下发 `exit`。入口的 `targets` 包含入站引用的服务器、代理和代理经由的服务器。每项为 `{target,kind,revision,address?,port?,password?,proxy?,via?,unavailable?}`。目标是 `s:<ID>` 或 `p:<ID>`，`kind` 是 `server` 或代理协议。经由目标使用 `s:<ID>`。不可用目标保留目标、类型与修订号，携带 `unavailable:true` 并省略拨号字段。名称只在主控显示。`routes` 按用户入站 ID 返回下文的策略；托管服务器只收到 `incoming:[{id,source,port,password}]`。同一服务器可以同时承担两个角色。空集合可以省略。
+协议 7 通过签名的 `GET /desired` 定向下发 `exit`。入口的 `targets` 包含入站引用的服务器、代理和代理经由的服务器。每项为 `{target,kind,revision,address?,port?,password?,proxy?,via?,unavailable?}`。目标是 `s:<ID>` 或 `p:<ID>`，`kind` 是 `server` 或代理协议。经由目标使用 `s:<ID>`。仅当目标服务器或代理的经由服务器已移除、协议待升级，或入口与该服务器缺少同地址族的公网地址时，主控才下发 `unavailable:true`，保留目标、类型与修订号并省略拨号字段。名称只在主控显示。`routes` 按用户入站 ID 返回下文的策略；托管服务器只收到 `incoming:[{id,source,port,password}]`。同一服务器可以同时承担两个角色。空集合可以省略。
 
 协议 7 心跳的 `exit` 可以包含 `ports`、`usage:{up,down}`、`forwarded:{<链路ID>:{up,down}}` 和 `probes:[{target,revision,checked_at,failures,available,policy_down?,exit_ip?,ip_checked_at?}]`。主控按签名入口、目标字符串和修订号记录更新的结果。连续两次失败确认故障，一次成功恢复；`policy_down` 表示已经生效的策略。端口清单是 20000–29999 范围的 1250 字节位图，经 zlib 压缩及无填充标准 Base64 编码。转发流量为绝对计数，两方向分别去重。
 
@@ -399,9 +399,9 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 
 `proxy.type` 支持 `socks5`、`http`、`https`。省略 `via_server_id` 或填 0 表示从入口直接连接代理。更新或测试已保存的代理时，可在 `proxy` 内提交 `use_saved_password:true`。协议、主机、端口、账号必须与原配置一致，且新密码须为空。
 
-列表和详情返回 `id,name,proxy,via_server_id,via_status?,instances,unhealthy`。代理认证只返回 `username,has_password`。实例含 `target,name,entry_id,entry_name,source,port?,status,checked_at?,exit_ip?`。状态有 `syncing`、`checking`、`available`、`unavailable`、`policy_pending`、`stale`、`offline`、`removed`、`address_required`、`upgrade_required`。服务器详情的 `incoming` 每项另含 `forwarded:{up,down}`，由出口实际拨号一侧计量。顶层 `forwarded` 沿用该服务器的历史累计值。
+列表和详情返回 `id,name,proxy,via_server_id,via_status?,instances,unhealthy`。代理认证只返回 `username,has_password`。实例含 `target,name,entry_id,entry_name,source,port?,status,checked_at?,exit_ip?`。状态有 `syncing`、`checking`、`available`、`unavailable`、`policy_pending`、`stale`、`removed`、`address_required`、`upgrade_required`。服务器详情的 `incoming` 每项另含 `forwarded:{up,down}`，由出口实际拨号一侧计量。顶层 `forwarded` 沿用该服务器的历史累计值。
 
-可选目标接口按名称返回 `{target,name,reason?,status?,via_unavailable?}`。不可选原因包括 `self`、`via_self`、`removed`、`offline`、`address_required` 和 `upgrade_required`。移除、离线、缺地址或等待升级均保留已保存的策略与经由关系。每个入口和目标的一次故障记录一条 `exit_target_unavailable`，恢复后记录 `exit_target_recovered`。
+可选目标接口按名称返回 `{target,name,reason?,status?,via_unavailable?}`。不可选原因包括 `self`、`via_self`、`removed`、`address_required` 和 `upgrade_required`。心跳离线的服务器仍可选择。节点心跳和内核运行状态用于服务器告警和状态显示，运行时链路故障由入口探测判定。配置不可用时保留已保存的策略与经由关系，每个入口和目标的一次配置故障记录一条 `exit_target_unavailable`，恢复后记录 `exit_target_recovered`。
 
 测试请求在草稿上增加 `server_id`，编辑时可加 `id` 以复用密码。本机直接测试，节点在签名心跳中领取 `proxy_test:{id,proxy?,via?}`，通过签名的 `POST /proxy-test-result` 提交 `{id,ip?}`。需要托管跳时，主控临时申请限制入口源地址的独立监听，等待目标同步再测试。测试结束后清理，主控中断遗留的监听在租约到期后回收。入口测试冲突返回 409 `proxy_test_busy`，网络、认证或超时失败返回 422 `proxy_test_failed`。测试不修改入站路由。
 
@@ -795,7 +795,7 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
   PUT 中省略的字段和事件保持原值。事件类型有 `user_quota_80`、`user_quota_100`、`user_expiring`、
   `user_expired`、`user_stopped`、`server_quota_80`、`server_quota_90`、`server_quota_100`、
   `certificate_warning`、`core_down`、`core_recovered`、`server_offline`、`server_recovered`。本机设置中的
-  `server_offline` 默认开启，关闭时同时停用离线和恢复事件。恢复事件要求该次离线已有记录。出口探测事件为 `exit_down` 和 `exit_recovered`。结构性故障的 `exit_target_unavailable` 和 `exit_target_recovered` 总是记录在面板，两个通知开关分别控制向已启用通道投递。
+  `server_offline` 默认开启，关闭时同时停用离线和恢复事件。恢复事件要求该次离线已有记录。节点连续两次心跳报告内核未运行时，主控按全局内核告警设置记录该服务器的 `core_down`，恢复时记录 `core_recovered`。出口探测事件为 `exit_down` 和 `exit_recovered`。结构性故障的 `exit_target_unavailable` 和 `exit_target_recovered` 总是记录在面板，两个通知开关分别控制向已启用通道投递。
 - `channels` 按 `bark`、`server_chan`、`telegram` 为键。写入字段为 `enabled`、`credential`，Bark 可传
   `url`（空用默认 `https://api.day.app`），Telegram 可传 `chat_id`（数字 ID 字符串或 `@频道名`）。
   每次省略凭证字段保留原值，显式空字符串清除凭证。启用和测试需已有完整凭证。通道读取返回

@@ -85,7 +85,7 @@ func TestMonitorRetainsPublicIPAcrossFailuresAndRefreshes(t *testing.T) {
 	}
 }
 
-func TestLocalCoreAvailabilityForRemoteEntries(t *testing.T) {
+func TestPublicIPReconciliationIgnoresLocalCoreLiveness(t *testing.T) {
 	ctx := t.Context()
 	conn := monitorDB(t)
 	key, err := exitlink.NewPassword()
@@ -94,20 +94,22 @@ func TestLocalCoreAvailabilityForRemoteEntries(t *testing.T) {
 	}
 	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
  INSERT INTO servers(id,name,public_host,exit_address,protocol,status) VALUES(2,'entry','','8.8.8.8',7,'online');
- INSERT INTO exit_links(entry_id,exit_id,port,password) VALUES(2,1,20000,?)`, key)
+ INSERT INTO exit_links(entry_id,exit_id,port,password,checked_at,available) VALUES(2,1,20000,?,123,1)`, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	active := false
-	m := ExitMonitor{Reader: conn, Writer: conn, CoreActive: func(context.Context) bool { return active }}
-	for _, want := range []string{"offline", "offline", ""} {
-		active = want == ""
+	m := ExitMonitor{Writer: conn}
+	for _, active := range []bool{false, false, true} {
+		if _, err := conn.Exec("UPDATE servers SET singbox_active=? WHERE is_local", active); err != nil {
+			t.Fatal(err)
+		}
 		if err := m.ReconcilePublicIPs(ctx); err != nil {
 			t.Fatal(err)
 		}
-		var reason, password string
-		if err := conn.QueryRow("SELECT unavailable,password FROM exit_links WHERE entry_id=2").Scan(&reason, &password); err != nil || reason != want || password != key {
-			t.Fatalf("local core state %q, want %q: %v", reason, want, err)
+		var intact bool
+		if err := conn.QueryRow(`SELECT unavailable='' AND password=? AND revision=1 AND checked_at=123 AND available=1
+			FROM exit_links WHERE entry_id=2`, key).Scan(&intact); err != nil || !intact {
+			t.Fatalf("local core sample %t changed remote entry state: %v", active, err)
 		}
 	}
 }

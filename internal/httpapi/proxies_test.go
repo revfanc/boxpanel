@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -71,17 +72,41 @@ func TestServerAndDetourAvailability(t *testing.T) {
 		}
 	}
 	exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
- INSERT INTO servers(id,name,public_host,status,protocol,exit_address) VALUES(2,'relay','relay.test','online',7,'8.8.8.8')`)
+ INSERT INTO servers(id,name,public_host,status,protocol,exit_address) VALUES(2,'relay','relay.test','offline',7,'8.8.8.8')`)
 	f.call(t, "POST", "proxies", `{"name":"media","via_server_id":2,"proxy":{"type":"socks5","host":"proxy.test","port":1080,"username":"u","password":"private-fixture"}}`, 201)
 	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","route_policy":{"default":"s:1"}}`, 400)
 	const route = `{"protocol":"hysteria2","route_policy":{"default":"p:1","failure":"direct"}}`
-	f.call(t, "POST", "inbounds", route, 422)
+	exec("UPDATE servers SET exit_ports=?,exit_ports_at=unixepoch()-121 WHERE id=2", exitlink.EncodePorts(nil))
+	if got := f.call(t, "POST", "inbounds", route, 422).Body.String(); !strings.Contains(got, "exit_ports_pending") {
+		t.Fatal("expected to wait for a fresh port snapshot on an offline server", got)
+	}
 	exec("UPDATE servers SET exit_ports=?,exit_ports_at=unixepoch() WHERE id=2", exitlink.EncodePorts([]int{20000}))
 	f.call(t, "POST", "inbounds", route, 201)
+	// A new inbound can select the offline relay and reuse its existing listener.
+	exec("UPDATE servers SET exit_ports_at=unixepoch()-121 WHERE id=2")
 	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","route_policy":{"default":"s:2"}}`, 201)
 	f.call(t, "PUT", "inbounds/1", `{"server_id":2}`, 400)
-	check := func(down bool) exitlink.Instance {
+	exec("UPDATE servers SET applied_generation=desired_generation WHERE id=2")
+	exec("UPDATE exit_links SET available=1,checked_at=unixepoch()")
+	var proxyView struct {
+		Instances []struct{ Status string }
+		Unhealthy int
+		ViaStatus string `json:"via_status"`
+	}
+	if err := json.Unmarshal(f.call(t, "GET", "proxies/1", "", 200).Body.Bytes(), &proxyView); err != nil {
+		t.Fatal(err)
+	}
+	if len(proxyView.Instances) != 1 || proxyView.Instances[0].Status != "available" || proxyView.Unhealthy != 0 || proxyView.ViaStatus != "" {
+		t.Fatal("offline relay overrode the entry's healthy probe in the proxy view", proxyView)
+	}
+	check := func(reason string) exitlink.Instance {
 		t.Helper()
+		var choices int
+		err := f.conn.QueryRow(`SELECT count(*) FROM exit_choices WHERE entry_id=1 AND target IN ('s:2','p:1') AND reason=?`, reason).Scan(&choices)
+		if err != nil || choices != 2 {
+			t.Fatalf("relay and detoured proxy should have selection reason %q: %v", reason, err)
+		}
+		down := reason != ""
 		c, err := db.ReadLocalExit(ctx, f.conn)
 		if err != nil {
 			t.Fatal(err)
@@ -98,7 +123,7 @@ func TestServerAndDetourAvailability(t *testing.T) {
 		}
 		return *s
 	}
-	first := check(false)
+	first := check("")
 	reconcile := func() {
 		t.Helper()
 		if _, err := exitservice.Change(ctx, f.conn, exitservice.ReconcileState, f.apply); err != nil {
@@ -112,21 +137,25 @@ func TestServerAndDetourAvailability(t *testing.T) {
 			t.Fatalf("%s events %d want %d: %v", kind, n, want, err)
 		}
 	}
-	for i, q := range []string{"protocol=6", "status='offline'", "exit_address=''"} {
-		exec("UPDATE servers SET " + q + " WHERE id=2")
+	for i, tc := range []struct{ change, reason string }{
+		{"protocol=6", "upgrade_required"},
+		{"exit_address='2606:4700:4700::1111'", "address_required"},
+		{"exit_address=''", "address_required"},
+	} {
+		exec("UPDATE servers SET " + tc.change + " WHERE id=2")
 		reconcile()
 		reconcile()
-		check(true)
+		check(tc.reason)
 		events("exit_target_unavailable", 2*(i+1))
-		exec("UPDATE servers SET protocol=7,status='online',exit_address='8.8.8.8' WHERE id=2")
+		exec("UPDATE servers SET protocol=7,exit_address='8.8.8.8' WHERE id=2")
 		reconcile()
-		if got := check(false); got.Password != first.Password || got.Port != first.Port || got.Version <= first.Version {
+		if got := check(""); got.Password != first.Password || got.Port != first.Port || got.Version <= first.Version {
 			t.Fatal("recovery lost credentials or reused revision")
 		}
 		events("exit_target_recovered", 2*(i+1))
 	}
 	f.call(t, "DELETE", "servers/2", "", 204)
-	check(true)
+	check("removed")
 	events("exit_target_unavailable", 8)
 	f.call(t, "PUT", "inbounds/2", `{"remark":"keep"}`, 200)
 	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","route_policy":{"default":"s:2"}}`, 400)

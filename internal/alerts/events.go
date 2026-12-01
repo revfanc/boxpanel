@@ -295,8 +295,18 @@ func (s *Service) ServerAvailability(ctx context.Context, tx *sql.Tx, id int64, 
 	return err
 }
 
-func (r eventRecorder) coreEvent(ctx context.Context, running bool) error {
-	state, err := db.GetSetting(ctx, r.tx, db.AlertCore)
+// NodeCoreSample records the reporting server's core incident in its heartbeat transaction.
+func (s *Service) NodeCoreSample(ctx context.Context, tx *sql.Tx, id int64, address string, now time.Time, running bool) error {
+	r, err := recorder(ctx, tx, now)
+	if err != nil {
+		return err
+	}
+	r.serverID, r.address = id, address
+	return r.coreEvent(ctx, db.NodeAlertCore(id), running)
+}
+
+func (r eventRecorder) coreEvent(ctx context.Context, key db.SettingKey[db.CoreAlertState], running bool) error {
+	state, err := db.GetSetting(ctx, r.tx, key)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -321,7 +331,7 @@ func (r eventRecorder) coreEvent(ctx context.Context, running bool) error {
 	if state == before {
 		return nil
 	}
-	return db.SetSetting(ctx, r.tx, db.AlertCore, state)
+	return db.SetSetting(ctx, r.tx, key, state)
 }
 
 func RecordTargetState(ctx context.Context, tx *sql.Tx, entry int64, t exitlink.Target, incident int64, recovered bool) error {
@@ -395,7 +405,7 @@ func (s *Service) evaluate(ctx context.Context, now time.Time) error {
 		}
 	}
 	if s.opts.CoreRunning != nil {
-		if err := r.coreEvent(ctx, running); err != nil {
+		if err := r.coreEvent(ctx, db.AlertCore, running); err != nil {
 			return err
 		}
 	}

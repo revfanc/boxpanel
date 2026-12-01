@@ -215,13 +215,7 @@ func ValidateSelection(ctx context.Context, tx *sql.Tx, entry int64, moved bool,
 		}
 		// When moving an inbound, existing targets remain selected. Allocating
 		// a new managed listener still requires addresses and a fresh port map.
-		if old[t] {
-			continue
-		}
-		switch reason {
-		case "offline":
-			return unavailable("exit_offline", "请等待出口服务器上线后重试。")
-		case "address_required":
+		if !old[t] && reason == "address_required" {
 			return unavailable("exit_address_required", "请等待两端上报同一地址族的公网 IP 后重试。")
 		}
 	}
@@ -383,8 +377,8 @@ func RemoveServer(ctx context.Context, tx *sql.Tx, server int64) error {
 	return ReconcileState(ctx, tx)
 }
 
-// Keep dial credentials and port reservations through state changes. Update
-// the desired generation only on transitions so heartbeats are idempotent.
+// ReconcileState updates revisions and alerts for changes in configuration
+// availability. Runtime failures are handled by the entry's probes.
 func ReconcileState(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT l.id,l.entry_id,l.target,l.unavailable,v.reason,l.state_incident
  FROM exit_links l JOIN exit_instance_state v ON v.id=l.id WHERE v.reason<>l.unavailable ORDER BY l.id`)
