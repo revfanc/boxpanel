@@ -1,0 +1,16 @@
+{
+  "log": {
+    "disabled": true
+  },
+  "outbounds": [
+    {
+      "type": "shadowsocks",
+      "tag": "test",
+      "server": "8.8.8.8",
+      "server_port": 20005,
+      "method": "2022-blake3-aes-256-gcm",
+      "password": "ERERERERERERERERERERERERERERERERERERERERERE=",
+      "connect_timeout": "4s"
+    }
+  ]
+}

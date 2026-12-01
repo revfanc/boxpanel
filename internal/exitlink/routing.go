@@ -8,23 +8,20 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	DirectTarget      = "direct"
-	DefaultTarget     = "default"
-	MaxNamedOutbounds = 16
-)
+const MaxOutbounds = 64
+const GlobalOutboundProtocol = 7
 
 type RoutePolicy struct {
-	Default string      `json:"default"`
+	Default int64       `json:"default"`
 	Rules   []RouteStep `json:"rules"`
 }
 type RouteStep struct {
-	Match    Rules  `json:"match"`
-	Outbound string `json:"outbound"`
+	Match    Rules `json:"match"`
+	Outbound int64 `json:"outbound"`
 }
 
 func ValidOutboundName(name string) bool {
-	if name == "" || name == DefaultTarget || name == DirectTarget || !utf8.ValidString(name) || len(name) > 64 || strings.TrimSpace(name) != name {
+	if name == "" || name == "default" || name == "direct" || !utf8.ValidString(name) || len(name) > 64 || strings.TrimSpace(name) != name {
 		return false
 	}
 	for _, c := range name {
@@ -34,12 +31,8 @@ func ValidOutboundName(name string) bool {
 	}
 	return true
 }
-func validTarget(name string) bool {
-	return name == DirectTarget || name == DefaultTarget || ValidOutboundName(name)
-}
-
 func (p *RoutePolicy) Normalize() error {
-	if !validTarget(p.Default) || len(p.Rules) > 32 {
+	if p.Default < 0 || len(p.Rules) > 32 {
 		return fmt.Errorf("select a default outbound and at most 32 routing rules")
 	}
 	if p.Rules == nil {
@@ -47,20 +40,14 @@ func (p *RoutePolicy) Normalize() error {
 	}
 	for i := range p.Rules {
 		step := &p.Rules[i]
-		policy := Policy{Mode: Split, Rules: step.Match}
-		if !validTarget(step.Outbound) || policy.Normalize() != nil || len(policy.Rules.Domains)+len(policy.Rules.DomainSuffixes)+len(policy.Rules.Presets) == 0 {
+		if step.Outbound < 0 || step.Match.Normalize() != nil || len(step.Match.Domains)+len(step.Match.DomainSuffixes)+len(step.Match.Presets) == 0 {
 			return fmt.Errorf("select an outbound and at least one valid destination in rule %d", i+1)
 		}
-		step.Match = policy.Rules
 	}
 	return nil
 }
 
-func (c Configuration) HasInboundRouting() bool { return len(c.Named) > 0 || len(c.Routes) > 0 }
 func (c Configuration) UsesPreset(name string) bool {
-	if c.Outgoing.UsesPreset(name) {
-		return true
-	}
 	for _, p := range c.Routes {
 		for _, step := range p.Rules {
 			if slices.Contains(step.Match.Presets, name) {
@@ -70,13 +57,10 @@ func (c Configuration) UsesPreset(name string) bool {
 	}
 	return false
 }
-func (c Configuration) OutboundNamed(name string) *Outbound {
-	if name == DefaultTarget {
-		return c.Outgoing
-	}
-	for i := range c.Named {
-		if c.Named[i].Name == name {
-			return &c.Named[i]
+func (c Configuration) Instance(id int64) *Instance {
+	for i := range c.Outbounds {
+		if c.Outbounds[i].ID == id {
+			return &c.Outbounds[i]
 		}
 	}
 	return nil

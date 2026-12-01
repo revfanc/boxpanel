@@ -14,11 +14,12 @@ type trafficPoint struct {
 }
 
 type trafficSeries struct {
-	Dimensions []string       `json:"dimensions,omitempty"`
-	Metric     string         `json:"metric"`
-	Step       int64          `json:"step"`
-	AsOf       int64          `json:"as_of"`
-	Points     []trafficPoint `json:"points"`
+	OutboundNames map[string]string `json:"outbound_names,omitempty"`
+	Dimensions    []string          `json:"dimensions,omitempty"`
+	Metric        string            `json:"metric"`
+	Step          int64             `json:"step"`
+	AsOf          int64             `json:"as_of"`
+	Points        []trafficPoint    `json:"points"`
 }
 
 func (a *api) trafficHistory(personal bool) http.HandlerFunc {
@@ -110,6 +111,25 @@ func readTrafficHistory(ctx context.Context, tx *sql.Tx, personal bool, id int64
 		labels.Close()
 		if err != nil {
 			return series, err
+		}
+		if metric == "outbound" {
+			rows, err := tx.QueryContext(ctx, "SELECT 'o'||id,name FROM outbounds")
+			if err != nil {
+				return series, err
+			}
+			defer rows.Close()
+			series.OutboundNames = map[string]string{}
+			for rows.Next() {
+				var key, name string
+				if err := rows.Scan(&key, &name); err != nil {
+					return series, err
+				}
+				series.OutboundNames[key] = name
+			}
+			if err := rows.Err(); err != nil {
+				return series, err
+			}
+			rows.Close()
 		}
 		query = "SELECT bucket,up,down" + clause
 		if len(dimension) > 0 && dimension[0] != "" {

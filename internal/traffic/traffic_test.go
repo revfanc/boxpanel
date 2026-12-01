@@ -456,7 +456,7 @@ func TestRouteHourCheckpointAndReset(t *testing.T) {
 	w, _ := fixture(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
-	exec(t, w, "INSERT INTO route_meters(inbound_id,inbound_tag,user_id,target) VALUES(2,'test',1,'fallback/media')")
+	exec(t, w, "INSERT INTO route_meters(inbound_id,inbound_tag,user_id,target) VALUES(2,'test',1,'fallback/o8')")
 	for _, step := range []struct {
 		boot string
 		up   int64
@@ -467,7 +467,7 @@ func TestRouteHourCheckpointAndReset(t *testing.T) {
 		must(t, tx.Commit())
 	}
 	var up, pending int64
-	must(t, w.QueryRow("SELECT up,pending FROM route_hours WHERE inbound_id=2 AND target='fallback/media'").Scan(&up, &pending))
+	must(t, w.QueryRow("SELECT up,pending FROM route_hours WHERE inbound_id=2 AND target='fallback/o8'").Scan(&up, &pending))
 	if up != 110 || pending != 1 {
 		t.Fatalf("hour up %d, pending %d", up, pending)
 	}

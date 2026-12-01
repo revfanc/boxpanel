@@ -221,7 +221,7 @@ func (a *api) settingsPut(w http.ResponseWriter, r *http.Request) {
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM inbounds WHERE port=? AND server_id=s.id)+
-			(SELECT count(*) FROM exit_links WHERE port=? AND exit_id=s.id)
+			(SELECT count(*) FROM managed_ports WHERE port=? AND exit_id=s.id)
 			FROM servers s WHERE s.is_local=1`, next.WebPort, next.WebPort).Scan(&count); err != nil {
 			return fmt.Errorf("check panel port: %w", err)
 		}

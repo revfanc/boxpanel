@@ -41,32 +41,6 @@
           ]
         }
       }
-    },
-    {
-      "type": "hysteria2",
-      "tag": "hy2-8443",
-      "listen": "::",
-      "listen_port": 8443,
-      "users": [
-        {
-          "name": "alice",
-          "password": "test-only-alice-password"
-        }
-      ],
-      "ignore_client_bandwidth": true,
-      "tls": {
-        "enabled": true,
-        "alpn": [
-          "h3"
-        ],
-        "certificate_path": "/etc/boxpanel/certs/hy2.crt",
-        "key_path": "/etc/boxpanel/certs/hy2.key"
-      },
-      "masquerade": {
-        "type": "proxy",
-        "url": "https://www.bing.com/",
-        "rewrite_host": true
-      }
     }
   ],
   "outbounds": [
@@ -79,15 +53,6 @@
       "tag": "bp-exit-probe-32-1",
       "server": "198.51.100.2",
       "server_port": 20000,
-      "method": "2022-blake3-aes-256-gcm",
-      "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
-      "connect_timeout": "4s"
-    },
-    {
-      "type": "shadowsocks",
-      "tag": "bp-exit-probe-71-1",
-      "server": "198.51.100.2",
-      "server_port": 20002,
       "method": "2022-blake3-aes-256-gcm",
       "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
       "connect_timeout": "4s"
@@ -106,16 +71,6 @@
       "method": "2022-blake3-aes-256-gcm",
       "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
       "connect_timeout": "4s"
-    },
-    {
-      "routing_mark": 3070230529,
-      "type": "shadowsocks",
-      "tag": "bp-route-71-u1",
-      "server": "198.51.100.2",
-      "server_port": 20002,
-      "method": "2022-blake3-aes-256-gcm",
-      "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
-      "connect_timeout": "4s"
     }
   ],
   "route": {
@@ -126,14 +81,10 @@
         "rules": [
           {
             "domain": [
-              "model.example.org"
-            ],
-            "domain_suffix": [
-              "chatgpt.com"
+              "ai.example.org"
             ],
             "ip_cidr": [
-              "203.0.113.5/32",
-              "2001:db8::5/128"
+              "203.0.113.5/32"
             ]
           }
         ]
@@ -151,8 +102,7 @@
         "ip_is_private": true,
         "action": "reject",
         "inbound": [
-          "vless-reality-443",
-          "hy2-8443"
+          "vless-reality-443"
         ]
       },
       {
@@ -169,30 +119,6 @@
           {
             "rule_set": [
               "bp-route-ai"
-            ]
-          },
-          {
-            "invert": true,
-            "domain": [
-              "direct.example.org"
-            ]
-          },
-          {
-            "auth_user": [
-              "alice"
-            ]
-          }
-        ]
-      },
-      {
-        "outbound": "bp-route-71-u1",
-        "action": "route",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "vless-reality-443"
             ]
           },
           {

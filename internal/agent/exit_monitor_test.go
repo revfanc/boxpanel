@@ -93,8 +93,8 @@ func TestLinkFamilySwitchWaitsForAllConnectedPeers(t *testing.T) {
 	}
 	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9',public_ip='2606:4700::1' WHERE id=1;
 		INSERT INTO servers(id,name,public_host,exit_address,public_ip) VALUES(2,'exit','','8.8.8.8','2606:4700::2'),(3,'peer','','8.8.4.4',''),(4,'independent','','1.1.1.1','1.0.0.1');
-		INSERT INTO exit_links(entry_id,exit_id,port,password,mode,failure,rules)
-		VALUES (1,2,20000,?,'all','block','{}'), (3,2,20001,?,'all','block','{}')`, key, key)
+		INSERT INTO outbounds(name,kind,exit_id,failure) VALUES('hop','managed',2,'block'); INSERT INTO exit_links(entry_id,exit_id,port,password,outbound_id)
+		VALUES (1,2,20000,?,1),(3,2,20001,?,1)`, key, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	}
 	if _, err := conn.Exec(`INSERT INTO servers(id,name,public_host,exit_address) VALUES(2,'exit','8.8.8.8','8.8.8.8');
 		UPDATE servers SET exit_address='9.9.9.9' WHERE id=1;
-		INSERT INTO exit_links(id,entry_id,exit_id,port,password,mode,failure,rules) VALUES (1,1,2,20000,?,'all','direct','{}')`, key); err != nil {
+		INSERT INTO outbounds(name,kind,exit_id,failure) VALUES('hop','managed',2,'direct'); INSERT INTO exit_links(id,entry_id,exit_id,port,password,outbound_id) VALUES (1,1,2,20000,?,1)`, key); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetSetting(ctx, conn, db.ClashAPIPort, 2053); err != nil {
@@ -171,7 +171,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	}
 	applier.err = errors.New("apply failed")
 	run(applier.err)
-	if p, err := db.GetSetting(ctx, conn, db.ExitProbe); err != nil || p.Available == nil || *p.Available || p.PolicyDown {
+	if p, err := db.ReadProbe(ctx, conn, 1); err != nil || p.Available == nil || *p.Available || p.PolicyDown {
 		t.Fatal("failed apply should report the outage without recording fallback", err)
 	}
 	applier.err = nil
@@ -184,7 +184,7 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	}
 	switchAddress = true
 	run(nil)
-	if p, err := db.GetSetting(ctx, conn, db.ExitProbe); err != nil || p.CheckedAt != 1120 {
+	if p, err := db.ReadProbe(ctx, conn, 1); err != nil || p.CheckedAt != 1120 {
 		t.Fatal("probe against a superseded address was committed", err)
 	}
 }
@@ -240,12 +240,13 @@ func TestExitProbeUsesThePrivateControllerAndAnAlternateTarget(t *testing.T) {
 	}
 }
 
-func TestNamedOutboundProbesAreIndependent(t *testing.T) {
+func TestInstanceProbesAreIndependent(t *testing.T) {
 	ctx := t.Context()
 	conn := monitorDB(t)
-	_, err := conn.Exec(`INSERT INTO exit_links(id,entry_id,name,external_proxy,port,password,mode,failure,rules)
-        VALUES(41,1,'office','{"type":"http","host":"office.example.org","port":443}',443,'','all','block','{}'),
-              (42,1,'media','{"type":"http","host":"media.example.org","port":443}',443,'','all','direct','{}')`)
+	_, err := conn.Exec(`INSERT INTO outbounds(id,name,kind,external_proxy,failure) VALUES
+ (41,'office','http','{"type":"http","host":"office.example.org","port":443}','block'),
+ (42,'media','http','{"type":"http","host":"media.example.org","port":443}','direct');
+ INSERT INTO exit_links(entry_id,outbound_id) VALUES(1,41),(1,42)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +266,7 @@ func TestNamedOutboundProbesAreIndependent(t *testing.T) {
 		now = now.Add(exitlink.ProbeEvery)
 	}
 	for _, id := range []int64{41, 42} {
-		p, err := db.ReadNamedProbe(ctx, conn, id)
+		p, err := db.ReadProbe(ctx, conn, id)
 		if err != nil || p.Available == nil || *p.Available != (id == 41) || p.PolicyDown != (id == 42) {
 			t.Fatal(id, p, err)
 		}

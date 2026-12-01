@@ -15,38 +15,21 @@ type MeterKey struct {
 	Target    string
 }
 
-func inboundPolicy(s Snapshot, in Inbound) exitlink.RoutePolicy {
-	if p, ok := s.Exit.Routes[in.ID]; ok {
-		return p
+func outcome(s Snapshot, id int64) (string, *exitlink.Instance) {
+	if id == 0 {
+		return "direct", nil
 	}
-	p := exitlink.RoutePolicy{Default: exitlink.DirectTarget}
-	if o := s.Exit.Outgoing; o != nil {
-		if o.Mode == exitlink.All {
-			p.Default = exitlink.DefaultTarget
-		} else if len(o.Rules.Domains)+len(o.Rules.DomainSuffixes)+len(o.Rules.Presets) > 0 {
-			p.Rules = []exitlink.RouteStep{{Match: o.Rules, Outbound: exitlink.DefaultTarget}}
-		}
-	}
-	return p
-}
-
-func outcome(s Snapshot, target string) (string, *exitlink.Outbound) {
-	if target == exitlink.DirectTarget {
-		return target, nil
-	}
-	o := s.Exit.OutboundNamed(target)
+	o := s.Exit.Instance(id)
 	if o == nil {
 		return "", nil
 	}
-	probe := s.NamedProbes[o.ID]
-	if target == exitlink.DefaultTarget {
-		probe = s.ExitProbe
-	}
-	if !probe.DownFor(o.Revision) {
-		return target, o
+	key := "o" + strconv.FormatInt(id, 10)
+	via := s.Exit.Instance(o.Via)
+	if !s.Probes[id].DownFor(o.Revision) && (via == nil || !s.Probes[via.ID].DownFor(via.Revision)) {
+		return key, o
 	}
 	if o.Failure == exitlink.Fallback {
-		return "fallback/" + target, nil
+		return "fallback/" + key, nil
 	}
 	return "", nil
 }
@@ -57,8 +40,8 @@ func MeterKeys(s Snapshot, now int64) []MeterKey {
 		if !in.Enabled || in.ServerID != s.ServerID {
 			continue
 		}
-		p := inboundPolicy(s, in)
-		targets := []string{p.Default}
+		p := s.Exit.Routes[in.ID]
+		targets := []int64{p.Default}
 		for _, step := range p.Rules {
 			targets = append(targets, step.Outbound)
 		}
@@ -87,7 +70,7 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 		if !in.Enabled || in.ServerID != s.ServerID {
 			continue
 		}
-		p := inboundPolicy(s, in)
+		p := s.Exit.Routes[in.ID]
 		p.Rules = slices.Clone(p.Rules)
 		if err := p.Normalize(); err != nil {
 			return err
@@ -125,11 +108,11 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 				}
 				tag := "bp-meter-" + strconv.FormatInt(id, 10)
 				if !emitted[id] {
-					ob := outboundConfig{Type: "direct", Tag: tag, RoutingMark: mark}
 					if out != nil {
-						ob = exitOutbound(*out, tag, mark)
+						appendExitOutbound(cfg, s.Exit, *out, tag, mark)
+					} else {
+						cfg.Outbounds = append(cfg.Outbounds, outboundConfig{Type: "direct", Tag: tag, RoutingMark: mark})
 					}
-					cfg.Outbounds = append(cfg.Outbounds, ob)
 					emitted[id] = true
 				}
 				rule := base

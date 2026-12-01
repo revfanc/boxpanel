@@ -420,7 +420,7 @@ func TestInterfaceSampleValidation(t *testing.T) {
 	send(heartbeat, `{"version":"test","protocol":1}`, 200)
 	send(path, ok, 426)
 	send("/panel"+agent.Prefix+"/inbound-keys", `{"inbound_id":1,"key_id":"old"}`, 426)
-	if err := m.Remove(t.Context(), id.ServerID); err != nil {
+	if err := m.Remove(t.Context(), id.ServerID, nil); err != nil {
 		t.Fatal(err)
 	}
 	send(path, ok, 401)

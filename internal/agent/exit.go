@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/db"
@@ -16,7 +17,6 @@ var ErrExitRemoved = errors.New("server removed; clear its managed exit links")
 
 type ExitReport struct {
 	Probes []exitlink.Probe `json:"probes,omitempty"`
-	Probe  *exitlink.Probe  `json:"probe,omitempty"`
 	Usage  *exitlink.Totals `json:"usage,omitempty"`
 	Ports  string           `json:"ports,omitempty"`
 }
@@ -25,7 +25,7 @@ func (r *ExitReport) Valid(protocol int) bool {
 	if r == nil {
 		return true
 	}
-	if protocol < ExitProtocol || r.Usage != nil && !r.Usage.Valid() {
+	if protocol < GlobalOutboundProtocol || r.Usage != nil && !r.Usage.Valid() {
 		return false
 	}
 	if r.Ports != "" {
@@ -33,13 +33,10 @@ func (r *ExitReport) Valid(protocol int) bool {
 			return false
 		}
 	}
-	if len(r.Probes) > exitlink.MaxNamedOutbounds || len(r.Probes) > 0 && protocol < InboundRoutingProtocol {
+	if len(r.Probes) > exitlink.MaxOutbounds {
 		return false
 	}
-	seen := make(map[int64]bool)
-	if r.Probe != nil {
-		seen[r.Probe.ID] = true
-	}
+	seen := map[int64]bool{}
 	for i := range r.Probes {
 		p := &r.Probes[i]
 		if seen[p.ID] || !validExitProbe(p) {
@@ -47,9 +44,15 @@ func (r *ExitReport) Valid(protocol int) bool {
 		}
 		seen[p.ID] = true
 	}
-	return validExitProbe(r.Probe)
+	return true
 }
 func validExitProbe(p *exitlink.Probe) bool {
+	if p != nil && p.ExitIP != "" {
+		ip, err := netip.ParseAddr(p.ExitIP)
+		if err != nil || !ValidPublicIP(ip) {
+			return false
+		}
+	}
 	return p == nil || p.ID > 0 && p.Version > 0 && p.CheckedAt > 0 && p.Available != nil &&
 		(p.Failures == 2 && !*p.Available || p.Failures >= 0 && p.Failures < 2 && *p.Available)
 }
@@ -76,7 +79,7 @@ func (m *Master) recordExitReport(ctx context.Context, tx *sql.Tx, entryID int64
 			return fmt.Errorf("store node exit totals: %w", err)
 		}
 	}
-	record := func(p *exitlink.Probe, linkID int64) error {
+	record := func(p *exitlink.Probe) error {
 		if p == nil || p.CheckedAt < now.Add(-exitlink.ProbeExpires).Unix() || p.CheckedAt > now.Unix()+maxClockSkew {
 			return nil
 		}
@@ -84,15 +87,12 @@ func (m *Master) recordExitReport(ctx context.Context, tx *sql.Tx, entryID int64
 			if m.OnExitAvailability == nil {
 				return nil
 			}
-			return m.OnExitAvailability(ctx, tx, entryID, linkID, targetIP, time.Unix(incident, 0), now, recovered)
+			return m.OnExitAvailability(ctx, tx, entryID, p.ID, targetIP, time.Unix(incident, 0), now, recovered)
 		})
-	}
-	if err := record(report.Probe, 0); err != nil {
-		return err
 	}
 	for i := range report.Probes {
 		p := &report.Probes[i]
-		if err := record(p, p.ID); err != nil {
+		if err := record(p); err != nil {
 			return err
 		}
 	}
@@ -102,7 +102,7 @@ func (m *Master) recordExitReport(ctx context.Context, tx *sql.Tx, entryID int64
 func replaceExitMirror(ctx context.Context, tx *sql.Tx, cfg *exitlink.Configuration) error {
 	var revisions []exitlink.Revision
 	if cfg != nil {
-		for _, out := range cfg.Named {
+		for _, out := range cfg.Outbounds {
 			revisions = append(revisions, out.Revision)
 		}
 	}
@@ -110,23 +110,11 @@ func replaceExitMirror(ctx context.Context, tx *sql.Tx, cfg *exitlink.Configurat
 	if err != nil {
 		return fmt.Errorf("encode outbound revisions: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM outbound_probes WHERE NOT EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,'$.id')=link_id AND json_extract(value,'$.revision')=json_extract(sample,'$.revision'))`, string(raw)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbound_probes WHERE NOT EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,'$.id')=outbound_id AND json_extract(value,'$.revision')=json_extract(sample,'$.revision'))`, string(raw)); err != nil {
 		return fmt.Errorf("remove obsolete outbound samples: %w", err)
 	}
 	if cfg == nil || cfg.Empty() {
-		if err := db.DeleteSetting(ctx, tx, db.AgentExit); err != nil {
-			return err
-		}
-		return db.DeleteSetting(ctx, tx, db.ExitProbe)
-	}
-	probe, err := db.GetSetting(ctx, tx, db.ExitProbe)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if cfg.Outgoing == nil || cfg.Outgoing.Revision != probe.Revision {
-		if err := db.DeleteSetting(ctx, tx, db.ExitProbe); err != nil {
-			return err
-		}
+		return db.DeleteSetting(ctx, tx, db.AgentExit)
 	}
 	return db.SetSetting(ctx, tx, db.AgentExit, *cfg)
 }
@@ -145,21 +133,16 @@ func (n *Node) exitReport(ctx context.Context) *ExitReport {
 			report.Ports = exitlink.EncodePorts(ports)
 		}
 	}
-	if p, err := db.GetSetting(ctx, n.Reader, db.ExitProbe); err == nil && p.Available != nil {
-		report.Probe = &p
-	}
-	if n.masterProtocol >= InboundRoutingProtocol {
-		cfg, _ := db.GetSetting(ctx, n.Reader, db.AgentExit)
-		for _, out := range cfg.Named {
-			if p, err := db.ReadNamedProbe(ctx, n.Reader, out.ID); err == nil && p.Revision == out.Revision && p.Available != nil {
-				report.Probes = append(report.Probes, p)
-			}
+	cfg, _ := db.GetSetting(ctx, n.Reader, db.AgentExit)
+	for _, out := range cfg.Outbounds {
+		if p, err := db.ReadProbe(ctx, n.Reader, out.ID); err == nil && p.Revision() == out.Revision && p.Available != nil {
+			report.Probes = append(report.Probes, p)
 		}
 	}
 	if s, err := db.GetSetting(ctx, n.Reader, db.ExitUsage); err == nil {
 		report.Usage = &s.Total
 	}
-	if report.Ports == "" && report.Probe == nil && len(report.Probes) == 0 && report.Usage == nil {
+	if report.Ports == "" && len(report.Probes) == 0 && report.Usage == nil {
 		return nil
 	}
 	return report

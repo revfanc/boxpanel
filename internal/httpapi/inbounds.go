@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/outbound"
 	"github.com/revfanc/boxpanel/internal/reality"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
@@ -121,51 +121,17 @@ type inboundInput struct {
 	Options     json.RawMessage `json:"options"`
 }
 
-// Omitted preserves the current policy. The string "inherit" explicitly restores inheritance.
-func (a *api) setRoute(input inboundInput, ctx context.Context, tx *sql.Tx, in *inboundRecord, moved bool) error {
+func setRoute(input inboundInput, in *inboundRecord) error {
 	if input.RoutePolicy == nil {
-		if moved && in.RoutePolicy != nil {
-			return invalid("route_policy", "迁移入站时请重新选择目标服务器的路由策略。")
-		}
-		return nil
-	}
-	if string(input.RoutePolicy) == `"inherit"` {
-		in.RoutePolicy = nil
 		return nil
 	}
 	var policy exitlink.RoutePolicy
-	decoder := json.NewDecoder(bytes.NewReader(input.RoutePolicy))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&policy) != nil || policy.Normalize() != nil {
-		return invalid("route_policy", "请选择默认出站。每条规则需指定出站，并填写域名或选择预设，最多支持 32 条规则。")
+	if strictObject(input.RoutePolicy, &policy) != nil || policy.Normalize() != nil {
+		return invalid("route_policy", "请选择出站。每条规则须填写域名或选择预设，最多 32 条。")
 	}
-	var supported bool
-	if err := tx.QueryRowContext(ctx, "SELECT is_local OR protocol>=? FROM servers WHERE id=?", agent.InboundRoutingProtocol, in.ServerID).Scan(&supported); err != nil {
-		return fmt.Errorf("check inbound routing capability: %w", err)
-	}
-	if !supported {
-		return invalid("route_policy", "请升级入站所在节点并等待下一次心跳，再设置路由策略。")
-	}
-	targets := map[string]bool{policy.Default: true}
-	for _, step := range policy.Rules {
-		targets[step.Outbound] = true
-	}
-	for name := range targets {
-		if name == exitlink.DirectTarget {
-			continue
-		}
-		if name == exitlink.DefaultTarget {
-			name = ""
-		}
-		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_links WHERE entry_id=? AND name=?)", in.ServerID, name).Scan(&exists); err != nil {
-			return fmt.Errorf("verify selected outbound: %w", err)
-		}
-		if !exists {
-			if err := a.attachShared(ctx, tx, in.ServerID, name); err != nil {
-				return err
-			}
-		}
+	if policy.Default == 0 && len(policy.Rules) == 0 {
+		in.RoutePolicy = nil
+		return nil
 	}
 	raw, err := json.Marshal(policy)
 	if err != nil {
@@ -262,42 +228,27 @@ func (a *api) writeInbound(w http.ResponseWriter, r *http.Request, local bool, m
 	if local {
 		return a.applyResource(w, r, mutate)
 	}
-	conn, err := a.writeDB()
-	if err == nil {
-		err = transactInbound(r.Context(), conn, func(ctx context.Context, tx *sql.Tx) error {
-			// Attaching a shared managed target can add a local listener even
-			// when the user inbound itself belongs to a remote node.
-			count := func() (int, error) {
-				var n int
-				err := tx.QueryRowContext(ctx, "SELECT count(*) FROM exit_links WHERE exit_id=(SELECT id FROM servers WHERE is_local=1)").Scan(&n)
-				return n, err
-			}
-			before, err := count()
-			if err != nil {
-				return err
-			}
-			if err := mutate(ctx, tx); err != nil {
-				return err
-			}
-			after, err := count()
-			if err != nil {
-				return err
-			}
-			if after != before {
-				return errApplyLocalExit
-			}
-			return nil
-		})
-		if errors.Is(err, errApplyLocalExit) {
-			return a.applyResource(w, r, mutate)
-		}
-	}
+	mode, err := a.changeOutbounds(r.Context(), mutate)
 	if err != nil {
 		a.resourceError(w, err)
 		return false
 	}
-	w.Header().Set("X-Boxpanel-Apply", "queued")
+	w.Header().Set("X-Boxpanel-Apply", mode)
 	return true
+}
+func (a *api) changeOutbounds(ctx context.Context, mutate singbox.Mutation) (string, error) {
+	conn, err := a.writeDB()
+	if err != nil {
+		return "", err
+	}
+	applied, err := outbound.Change(ctx, conn, mutate, a.opts.Applier)
+	if !applied {
+		return "queued", err
+	}
+	if a.opts.Dev {
+		return "dev-db-only", err
+	}
+	return "applied", err
 }
 
 func transactInbound(ctx context.Context, conn *sql.DB, mutate singbox.Mutation) error {
@@ -394,7 +345,7 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 		if err := patch.patch(&in); err != nil {
 			return err
 		}
-		if err := a.setRoute(input, ctx, tx, &in, false); err != nil {
+		if err := setRoute(input, &in); err != nil {
 			return err
 		}
 		if err := validateInbound(in, server.local); err != nil {
@@ -420,6 +371,9 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 			if err := bumpInboundGeneration(ctx, tx, server.id, server.id); err != nil {
 				return err
 			}
+		}
+		if err := a.outboundService().Reconcile(ctx, tx, server.id); err != nil {
+			return err
 		}
 		result, err = publicInbound(in)
 		return err
@@ -494,6 +448,9 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 			if _, err := tx.ExecContext(ctx, "DELETE FROM inbounds WHERE id=?", id); err != nil {
 				return fmt.Errorf("delete inbound: %w", err)
 			}
+			if err := a.outboundService().Reconcile(ctx, tx, source.id); err != nil {
+				return err
+			}
 			if !source.local {
 				return bumpInboundGeneration(ctx, tx, source.id, source.id)
 			}
@@ -510,7 +467,7 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 		if err := patchInbound(&in, input, target); err != nil {
 			return err
 		}
-		if err := a.setRoute(input, ctx, tx, &in, previous.ServerID != in.ServerID); err != nil {
+		if err := setRoute(input, &in); err != nil {
 			return err
 		}
 		if err := validateInbound(in, target.local); err != nil {
@@ -535,6 +492,14 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 			in.ServerID, in.Tag, in.Port, in.Enabled, in.Remark, string(in.Options), time.Now().Unix(), in.keyID, in.keysReady, string(in.RoutePolicy), id))
 		if err != nil {
 			return fmt.Errorf("update inbound: %w", err)
+		}
+		if target.id != source.id {
+			if err := a.outboundService().Reconcile(ctx, tx, source.id); err != nil {
+				return err
+			}
+		}
+		if err := a.outboundService().Reconcile(ctx, tx, target.id); err != nil {
+			return err
 		}
 		result, err = publicInbound(in)
 		return err

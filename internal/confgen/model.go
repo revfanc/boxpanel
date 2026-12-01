@@ -16,8 +16,7 @@ type Snapshot struct {
 	Users           []User
 	BlockBittorrent bool
 	Exit            exitlink.Configuration
-	NamedProbes     map[int64]exitlink.Probe
-	ExitProbe       exitlink.Probe
+	Probes          map[int64]exitlink.Probe
 	PresetRules     map[string]exitlink.DestinationRules
 }
 

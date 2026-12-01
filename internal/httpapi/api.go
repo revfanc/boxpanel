@@ -32,6 +32,7 @@ import (
 const CookieName = "boxpanel_session"
 
 type Options struct {
+	SingboxBinary string
 	AgentSigner   crypto.Signer
 	handoff       bool
 	MasterUpgrade MasterUpgrade

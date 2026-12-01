@@ -125,7 +125,9 @@ func TestSchemaColumns(t *testing.T) {
 		"sessions":        {"id", "admin_id", "expires_at", "created_at"},
 		"settings":        {"key", "value"},
 		"inbounds":        {"id", "tag", "protocol", "port", "enabled", "remark", "options", "created_at", "updated_at", "server_id", "agent_key_id", "agent_keys_ready", "agent_cert_id", "route_policy"},
-		"outbound_probes": {"link_id", "sample"},
+		"outbounds":       {"id", "name", "kind", "exit_id", "external_proxy", "via_id", "failure"},
+		"exit_links":      {"id", "entry_id", "outbound_id", "exit_id", "revision", "port", "password", "checked_at", "available", "policy_down", "incident_at", "exit_ip"},
+		"outbound_probes": {"outbound_id", "sample"},
 		"users":           {"id", "name", "uuid", "password", "sub_token", "enabled", "traffic_limit", "traffic_up", "traffic_down", "expire_at", "remark", "created_at", "traffic_reset_day", "traffic_reset_at", "traffic_epoch", "alert_identity", "all_servers"},
 		"user_servers":    {"user_id", "server_id"},
 	}

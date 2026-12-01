@@ -3,7 +3,8 @@ package agent
 import (
 	"context"
 	"database/sql"
-	"github.com/revfanc/boxpanel/internal/exitlink"
+	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,18 +18,40 @@ func storeRouteReport(ctx context.Context, tx *sql.Tx, server int64, now time.Ti
 	cutoff := now.UTC().Truncate(time.Hour).Add(-62 * 24 * time.Hour).Unix()
 	for _, u := range usage {
 		name, _ := strings.CutPrefix(u.Target, "fallback/")
+		id, parseErr := strconv.ParseInt(strings.TrimPrefix(name, "o"), 10, 64)
+		valid := u.Target == "direct" || parseErr == nil && id > 0 && name == "o"+strconv.FormatInt(id, 10)
 		if u.Bucket <= 0 || u.Bucket%3600 != 0 || u.Bucket > now.Add(maxClockSkew*time.Second).Unix() || u.InboundID <= 0 || len(u.Tag) == 0 || len(u.Tag) > 64 || u.Up < 0 || u.Down < 0 ||
-			(name != exitlink.DirectTarget && name != exitlink.DefaultTarget && !exitlink.ValidOutboundName(name)) {
+			!valid {
 			return ErrInvalidInterfaceSamples
 		}
 		if u.Bucket < cutoff {
 			continue
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO route_hours(server_id,bucket,inbound_id,inbound_tag,target,up,down) VALUES(?,?,?,?,?,?,?)
- ON CONFLICT(server_id,bucket,inbound_id,inbound_tag,target) DO UPDATE SET up=max(up,excluded.up),down=max(down,excluded.down)`, server, u.Bucket, u.InboundID, u.Tag, u.Target, u.Up, u.Down)
+		target := u.Target
+		if id > 0 {
+			var canonical int64
+			if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT outbound_id FROM meter_sources WHERE server_id=? AND source_id=?),?)", server, id, id).Scan(&canonical); err != nil {
+				return err
+			}
+			target = strings.TrimSuffix(u.Target, name) + "o" + strconv.FormatInt(canonical, 10)
+		}
+		var up, down int64
+		err := tx.QueryRowContext(ctx, "SELECT up,down FROM route_uploads WHERE server_id=? AND bucket=? AND inbound_id=? AND inbound_tag=? AND source=?", server, u.Bucket, u.InboundID, u.Tag, u.Target).Scan(&up, &down)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO route_uploads VALUES(?,?,?,?,?,?,?) ON CONFLICT(server_id,bucket,inbound_id,inbound_tag,source) DO UPDATE SET up=max(up,excluded.up),down=max(down,excluded.down)`, server, u.Bucket, u.InboundID, u.Tag, u.Target, u.Up, u.Down)
 		if err != nil {
 			return err
 		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO route_hours(server_id,bucket,inbound_id,inbound_tag,target,up,down) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(server_id,bucket,inbound_id,inbound_tag,target) DO UPDATE SET up=min(up,9223372036854775807-excluded.up)+excluded.up,down=min(down,9223372036854775807-excluded.down)+excluded.down`, server, u.Bucket, u.InboundID, u.Tag, target, max(0, u.Up-up), max(0, u.Down-down))
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM route_uploads WHERE server_id=? AND bucket<?", server, cutoff); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, "DELETE FROM route_hours WHERE server_id=? AND bucket<?", server, cutoff)
 	return err

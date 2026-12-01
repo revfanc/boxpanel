@@ -10,7 +10,7 @@ import (
 )
 
 func TestBootExitGuardReadsCheckedConfiguration(t *testing.T) {
-	checked, err := os.ReadFile("../confgen/testdata/exit_split.golden")
+	checked, err := os.ReadFile("../confgen/testdata/managed_route.golden")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,13 +1,18 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"github.com/revfanc/boxpanel/internal/confgen"
+	"github.com/revfanc/boxpanel/internal/singbox"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -75,4 +80,51 @@ func dialPublicProxy(ctx context.Context, network, address string) (net.Conn, er
 		}
 	}
 	return nil, ErrProxyTest
+}
+
+// TestOutbound uses the same detour as user traffic. Credentials travel on
+// stdin, outside process arguments and diagnostic output.
+func TestOutbound(ctx context.Context, binary string, p *exitlink.Proxy, via *exitlink.Instance) (netip.Addr, error) {
+	if via == nil {
+		if p == nil {
+			return netip.Addr{}, ErrProxyTest
+		}
+		return TestProxy(ctx, *p)
+	}
+	raw, err := confgen.ProbeConfig(p, *via)
+	if err != nil {
+		return netip.Addr{}, ErrProxyTest
+	}
+	if binary == "" {
+		binary = singbox.DefaultBinary
+		if _, err := os.Stat(binary); errors.Is(err, os.ErrNotExist) {
+			binary, err = exec.LookPath("sing-box")
+			if err != nil {
+				return netip.Addr{}, ErrProxyTest
+			}
+		}
+	}
+
+	for _, url := range []string{"https://api.ipify.org", "https://icanhazip.com"} {
+		run, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cmd := exec.CommandContext(run, binary, "-c", "stdin", "tools", "fetch", "-o", "test", url)
+		cmd.Stdin = bytes.NewReader(raw)
+		pipe, err := cmd.StdoutPipe()
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
+			cancel()
+			return netip.Addr{}, ErrProxyTest
+		}
+		data, readErr := io.ReadAll(io.LimitReader(pipe, 65))
+		pipe.Close()
+		err = cmd.Wait()
+		cancel()
+		ip, parseErr := netip.ParseAddr(strings.TrimSpace(string(data)))
+		if err == nil && readErr == nil && len(data) <= 64 && parseErr == nil && ValidPublicIP(ip) {
+			return ip.Unmap(), nil
+		}
+	}
+	return netip.Addr{}, ErrProxyTest
 }

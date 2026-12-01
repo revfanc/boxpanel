@@ -166,7 +166,7 @@ func serveAgent(ctx context.Context, conn *sql.DB, opts serveOptions, logger *sl
 	defer cancel()
 	system := sysinfo.New(sysinfo.Options{Dev: opts.dev, DiskPath: filepath.Dir(opts.paths.Database),
 		Singbox: singbox.Inspector{Dev: opts.dev, Binary: opts.core.binary}})
-	node := agent.Node{Reader: reader, Writer: conn, Master: master, Key: key, Client: client, Manager: manager, Logger: logger,
+	node := agent.Node{SingboxBinary: opts.core.binary, Reader: reader, Writer: conn, Master: master, Key: key, Client: client, Manager: manager, Logger: logger,
 		ReadLogs: manager.LogBatch}
 	defer node.Close()
 	var devices *alerts.Network
@@ -186,7 +186,7 @@ func serveAgent(ctx context.Context, conn *sql.DB, opts serveOptions, logger *sl
 		netDone, trafficDone, exitDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		go func() { defer close(netDone); network.RunTraffic(workerCtx) }()
 		go func() { defer close(trafficDone); scheduler.RunAccounting(workerCtx) }()
-		exitMonitor := agent.ExitMonitor{DetectIP: sysinfo.DefaultIPProbe, Writer: conn, Reader: reader, Manager: manager, BootID: bootID, Logger: logger}
+		exitMonitor := agent.ExitMonitor{SingboxBinary: opts.core.binary, DetectIP: sysinfo.DefaultIPProbe, Writer: conn, Reader: reader, Manager: manager, BootID: bootID, Logger: logger}
 		go func() { defer close(exitDone); exitMonitor.Run(workerCtx) }()
 		defer func() { cancel(); <-netDone; <-trafficDone; <-exitDone }()
 	}

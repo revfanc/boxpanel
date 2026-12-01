@@ -21,7 +21,6 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/certs"
 	"github.com/revfanc/boxpanel/internal/db"
-	"github.com/revfanc/boxpanel/internal/exitlink"
 )
 
 func TestHeartbeatDropsOptionalReportsForOlderProtocolTwoMaster(t *testing.T) {
@@ -39,9 +38,6 @@ func TestHeartbeatDropsOptionalReportsForOlderProtocolTwoMaster(t *testing.T) {
 		}
 		if (attempt == 1) != (body["public_ip"] != nil) {
 			t.Error("client did not drop public IP after the strict decoder rejected the new field")
-		}
-		if attempt <= 2 && (body["exit"] == nil || body["metrics"] == nil) || attempt == 3 && (body["exit"] != nil || body["metrics"] == nil) {
-			t.Error("client did not drop the exit report first")
 		}
 		if body["public_ip"] != nil || body["exit"] != nil || body["metrics"] != nil {
 			w.WriteHeader(400)
@@ -62,9 +58,8 @@ func TestHeartbeatDropsOptionalReportsForOlderProtocolTwoMaster(t *testing.T) {
 	reply, err := client.SyncHeartbeat(t.Context(), 2, key, Heartbeat{
 		Version: "test", Protocol: ProtocolVersion, Interfaces: []string{"eth0"},
 		PublicIP: "8.8.8.8", Metrics: &Metrics{},
-		Exit: &ExitReport{Usage: &exitlink.Totals{Up: 7}},
 	})
-	if err != nil || reply.Protocol != MinMasterProtocol || reply.DesiredGeneration != 7 || attempts.Load() != 4 {
+	if err != nil || reply.Protocol != MinMasterProtocol || reply.DesiredGeneration != 7 || attempts.Load() != 3 {
 		t.Fatalf("optional heartbeat fields interrupted compatible sync: %+v, %v", reply, err)
 	}
 }

@@ -96,45 +96,44 @@ func TestServerGolden(t *testing.T) {
 				UpMbps: 100, DownMbps: 200, ObfsPassword: "test-only-obfs-password", PortHopping: PortHopping{Enabled: true, Start: 20000, End: 30000}})
 		}},
 		{"no_inbounds", func(s *Snapshot, _ *Options) { s.Inbounds = nil }},
-		{"inbound_routing", func(s *Snapshot, _ *Options) {
-			inbounds := s.Inbounds
-			configureExit(s, exitlink.All, exitlink.Block, false)
-			s.Inbounds = inbounds
-			named := *s.Exit.Outgoing
-			named.Name, named.ID, named.Port = "media", 71, 20002
-			s.Exit.Named = []exitlink.Outbound{named}
-			s.Exit.Routes = map[int64]exitlink.RoutePolicy{
-				1: {Default: "media", Rules: []exitlink.RouteStep{
-					{Match: exitlink.Rules{Domains: []string{"direct.example.org"}}, Outbound: "direct"},
-					{Match: exitlink.Rules{Presets: []string{"ai"}}, Outbound: "default"},
-				}},
-				2: {Default: "direct"},
-			}
-		}},
-		{"exit_split", func(s *Snapshot, _ *Options) {
-			configureExit(s, exitlink.Split, exitlink.Block, false)
-			s.Exit.Incoming = []exitlink.Inbound{{ID: 34, Source: "2001:db8::2", Port: 20001, Password: s.Exit.Outgoing.Password}}
-		}},
-		{"exit_streaming", func(s *Snapshot, _ *Options) {
-			configureExit(s, exitlink.Split, exitlink.Block, false)
-			s.Exit.Outgoing.Rules = exitlink.Rules{Presets: []string{"streaming"}}
-		}},
-		{"exit_all", func(s *Snapshot, _ *Options) { configureExit(s, exitlink.All, exitlink.Block, false) }},
-		{"exit_blocked", func(s *Snapshot, _ *Options) { configureExit(s, exitlink.Split, exitlink.Block, true) }},
-		{"route_meters", func(s *Snapshot, o *Options) {
-			configureExit(s, exitlink.Split, exitlink.Fallback, true)
-			s.Exit.Outgoing.Rules = exitlink.Rules{Domains: []string{"fallback.example.org"}}
-			o.RouteMeters = map[MeterKey]int64{}
-			for i, k := range MeterKeys(*s, o.Now.Unix()) {
-				o.RouteMeters[k] = int64(i + 1)
-			}
-		}},
-		{"exit_fallback", func(s *Snapshot, _ *Options) { configureExit(s, exitlink.All, exitlink.Fallback, true) }},
 	}
-	for _, protocol := range []string{"socks5", "http", "https"} {
-		cases = append(cases, goldenCase{"external_" + protocol, func(s *Snapshot, _ *Options) {
-			configureExit(s, exitlink.All, exitlink.Block, false)
-			s.Exit.Outgoing.External = &exitlink.Proxy{Type: protocol, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}
+	for _, name := range []string{"managed_route", "ordered_routes", "chained_socks5", "external_http", "external_https", "chained_fallback", "chained_blocked", "route_meters"} {
+		cases = append(cases, goldenCase{name, func(s *Snapshot, o *Options) {
+			s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
+			hop := exitlink.Instance{Revision: exitlink.Revision{ID: 32, Version: 1}, Kind: "managed", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32)), Failure: "block"}
+			s.Exit.Outbounds = []exitlink.Instance{hop}
+			p := exitlink.RoutePolicy{Default: hop.ID}
+			switch name {
+			case "managed_route":
+				s.Exit.Incoming = []exitlink.Inbound{{ID: 34, Source: "2001:db8::2", Port: 20001, Password: hop.Password}}
+			case "ordered_routes":
+				s.PresetRules = map[string]exitlink.DestinationRules{"ai": {Domains: []string{"ai.example.org"}, Prefixes: []string{"203.0.113.5/32"}}}
+				p = exitlink.RoutePolicy{Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.example.org"}}, Outbound: 0}, {Match: exitlink.Rules{Presets: []string{"ai"}}, Outbound: 32}}}
+			default:
+				kind := "socks5"
+				via := hop.ID
+				if name == "external_http" || name == "external_https" {
+					kind = strings.TrimPrefix(name, "external_")
+					via = 0
+					s.Exit.Outbounds = nil
+				}
+				ext := exitlink.Instance{Revision: exitlink.Revision{ID: 71, Version: 3}, Kind: kind, External: &exitlink.Proxy{Type: kind, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}, Via: via, Failure: "block"}
+				if name == "chained_fallback" {
+					ext.Failure = "direct"
+				}
+				if name == "chained_fallback" || name == "chained_blocked" {
+					s.Probes = map[int64]exitlink.Probe{32: {ID: 32, Version: 1, PolicyDown: true}}
+				}
+				s.Exit.Outbounds = append(s.Exit.Outbounds, ext)
+				p.Default = ext.ID
+			}
+			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: p}
+			if name == "route_meters" {
+				o.RouteMeters = map[MeterKey]int64{}
+				for i, k := range MeterKeys(*s, o.Now.Unix()) {
+					o.RouteMeters[k] = int64(i + 1)
+				}
+			}
 		}})
 	}
 	for _, tc := range cases {
@@ -157,42 +156,47 @@ func TestServerGolden(t *testing.T) {
 			if err != nil || !bytes.Equal(actual, again) {
 				t.Fatal("unstable output after reordering input")
 			}
-			path := filepath.Join("testdata", tc.name+".golden")
-			if *update {
-				if err := os.MkdirAll("testdata", 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, actual, 0644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			golden, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err, "; regenerate with go test ./internal/confgen -update")
-			}
-			if !bytes.Equal(actual, golden) {
-				t.Fatal("golden mismatch; review change before running go test ./internal/confgen -update")
-			}
+			compareGolden(t, tc.name, actual)
 		})
 	}
 }
 
-func configureExit(s *Snapshot, mode, failure string, down bool) {
-	s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
-	s.PresetRules = map[string]exitlink.DestinationRules{
-		"ai":        {Domains: []string{"model.example.org"}, Suffixes: []string{"chatgpt.com"}, Prefixes: []string{"203.0.113.5/32", "2001:db8::5/128"}},
-		"streaming": {Suffixes: []string{"disneyplus.com", "netflix.com"}, Prefixes: []string{"198.51.100.7/32", "2001:db8:1::/48"}},
+func compareGolden(t *testing.T, name string, actual []byte) {
+	t.Helper()
+	path := filepath.Join("testdata", name+".golden")
+	if *update {
+		if err := os.WriteFile(path, actual, 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
+	golden, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err, "; regenerate with go test ./internal/confgen -update")
+	}
+	if !bytes.Equal(actual, golden) {
+		t.Fatal("golden mismatch; review change before running go test ./internal/confgen -update")
+	}
+}
 
-	revision := exitlink.Revision{ID: 32, Version: 1}
-	s.Exit.Outgoing = &exitlink.Outbound{Revision: revision, Address: "198.51.100.2", Port: 20000,
-		Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32)),
-		Policy: exitlink.Policy{Mode: mode, Failure: failure, Rules: exitlink.Rules{
-			Presets: []string{"streaming", "ai"}, Domains: []string{"api.example.com"}, DomainSuffixes: []string{"example.net"},
-		}},
-	}
-	if down {
-		s.ExitProbe = exitlink.Probe{Revision: revision, Available: new(false), PolicyDown: true}
+func TestDraftProbeGolden(t *testing.T) {
+	hop := exitlink.Instance{Revision: exitlink.Revision{ID: 5, Version: 1}, Kind: "managed", Failure: "block", Address: "8.8.8.8", Port: 20005, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))}
+	proxy := exitlink.Proxy{Type: "https", Host: "proxy.example.org", Port: 443, Username: "fixture", Password: "fixture-password"}
+	for _, test := range []struct {
+		name  string
+		proxy *exitlink.Proxy
+	}{{"probe_managed", nil}, {"probe_chained_https", &proxy}} {
+		t.Run(test.name, func(t *testing.T) {
+			raw, err := ProbeConfig(test.proxy, hop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var formatted bytes.Buffer
+			if err := json.Indent(&formatted, raw, "", "  "); err != nil {
+				t.Fatal(err)
+			}
+			formatted.WriteByte('\n')
+			compareGolden(t, test.name, formatted.Bytes())
+		})
 	}
 }
 

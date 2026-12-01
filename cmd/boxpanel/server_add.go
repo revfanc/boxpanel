@@ -20,6 +20,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/app"
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
 // releaseTag matches published tags; other builds (dev, test) use main.
@@ -134,6 +135,10 @@ func runServerManage(command string, args []string, stdout, stderr io.Writer) in
 	flags := flag.NewFlagSet("server "+command, flag.ContinueOnError)
 	flags.SetOutput(stdout)
 	paths := addPathFlags(flags)
+	var core *singboxPaths
+	if command == "remove" {
+		core = addSingboxPaths(flags)
+	}
 	var positional []string
 	for {
 		if err := flags.Parse(args); err != nil {
@@ -183,12 +188,19 @@ func runServerManage(command string, args []string, stdout, stderr io.Writer) in
 			return 1
 		}
 		defer release()
-		if err := agent.NewMaster(conn, conn, nil).Remove(ctx, id); err != nil {
+		manager, err := newApplyManager(conn, resolved, core.resolve(paths, false), singbox.ApplyOptions{})
+		if err != nil {
+			fmt.Fprintln(stderr, "无法打开内核配置。请检查 --singbox-config 和数据目录后重试。")
+			return 1
+		}
+		master := agent.NewMaster(conn, conn, nil)
+		err = master.Remove(ctx, id, manager)
+		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				fmt.Fprintln(stderr, "没有可移除的该编号节点（本机不能移除，已移除的节点无需重复操作）。")
 				return 1
 			}
-			fmt.Fprintln(stderr, "移除失败；请检查数据库是否可写后重试。")
+			fmt.Fprintln(stderr, "移除失败；请检查数据库、内核配置与防火墙权限后重试。")
 			return 1
 		}
 		fmt.Fprintf(stdout, "已移除服务器 %d：其密钥已撤销，节点之后的请求都会被拒绝；该节点不再出现在订阅中，历史流量保留。\n", id)

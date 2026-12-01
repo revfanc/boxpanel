@@ -41,16 +41,17 @@ func TestExitLoopback(t *testing.T) {
 		"direct.test": "::1", "xyvia-exit.test": "::1", "fallback.via-exit.test": "::1",
 	}
 	for _, tc := range []struct {
-		name, mode, failure string
+		name, failure       string
 		down                bool
 		reachable, rejected []string
 	}{
-		{name: "inbound", mode: exitlink.All, failure: exitlink.Block, reachable: []string{"all.test", "fallback.via-exit.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
-		{name: "split", mode: exitlink.Split, failure: exitlink.Block,
+		{name: "inbound", failure: exitlink.Block, reachable: []string{"all.test", "fallback.via-exit.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
+		{name: "split", failure: exitlink.Block,
 			reachable: []string{"chatgpt.com", "claude.ai", "ai.via-exit.test", "direct.test", "xyvia-exit.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
-		{name: "all", mode: exitlink.All, failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
-		{name: "fallback", mode: exitlink.All, failure: exitlink.Fallback, down: true, reachable: []string{"fallback.via-exit.test"}},
-		{name: "block", mode: exitlink.Split, failure: exitlink.Block, down: true, reachable: []string{"direct.test"},
+		{name: "chain", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
+		{name: "all", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
+		{name: "fallback", failure: exitlink.Fallback, down: true, reachable: []string{"fallback.via-exit.test"}},
+		{name: "block", failure: exitlink.Block, down: true, reachable: []string{"direct.test"},
 			rejected: []string{"chatgpt.com", "fallback.via-exit.test"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,21 +64,17 @@ func TestExitLoopback(t *testing.T) {
 			}
 			secrets := append(f.secrets, password)
 			key := exitlink.Revision{ID: 1, Version: 1}
-			f.snapshot.Exit.Outgoing = &exitlink.Outbound{Revision: key, Address: "127.0.0.1", Port: internal.port(), Password: password,
-				Policy: exitlink.Policy{Mode: tc.mode, Failure: tc.failure, Rules: exitlink.Rules{
-					Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"via-exit.test"},
-				}}}
-			if tc.name == "inbound" {
-				named := *f.snapshot.Exit.Outgoing
-				named.Name = "remote"
-				f.snapshot.Exit = exitlink.Configuration{Named: []exitlink.Outbound{named}, Routes: map[int64]exitlink.RoutePolicy{
-					1: {Default: "direct"}, 2: {Default: "remote", Rules: []exitlink.RouteStep{
-						{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"via-exit.test"}}, Outbound: "direct"},
-					}},
-				}}
+			hop := exitlink.Instance{Kind: "managed", Revision: key, Address: "127.0.0.1", Port: internal.port(), Password: password, Failure: tc.failure}
+			policy := exitlink.RoutePolicy{Default: 1}
+			if tc.name == "split" || tc.name == "block" {
+				policy = exitlink.RoutePolicy{Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"via-exit.test"}}, Outbound: 1}}}
 			}
+			if tc.name == "inbound" {
+				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"via-exit.test"}}, Outbound: 0}}
+			}
+			f.snapshot.Exit = exitlink.Configuration{Outbounds: []exitlink.Instance{hop}, Routes: map[int64]exitlink.RoutePolicy{2: policy}}
 			if tc.down {
-				f.snapshot.ExitProbe = exitlink.Probe{Revision: key, Available: new(false), PolicyDown: true}
+				f.snapshot.Probes = map[int64]exitlink.Probe{1: {ID: 1, Version: 1, PolicyDown: true}}
 			}
 			// A documentation-only IP stands in for the provider's published range.
 			// Only the exit maps it to the isolated listener.
@@ -92,6 +89,18 @@ func TestExitLoopback(t *testing.T) {
 			ai.Prefixes = []string{"203.0.113.42/32"}
 			streaming.Prefixes = []string{"203.0.113.43/32"}
 			f.snapshot.PresetRules = map[string]exitlink.DestinationRules{"ai": ai, "streaming": streaming}
+			var proxyPort int
+			if tc.name == "chain" {
+				// Only the managed hop can resolve the SOCKS proxy, and only the proxy
+				// can resolve the final target. Both DNS decisions are observable.
+				tcp, udp := reserveDualPort(t)
+				proxyPort = tcp.port()
+				upstream := object{"dns": hostsDNS(object{"all.test": "127.0.0.1"}), "inbounds": []object{{"type": "socks", "listen": "127.0.0.1", "listen_port": proxyPort, "users": []object{{"username": "fixture", "password": "chain-test"}}}}, "outbounds": []object{{"type": "direct", "tag": "direct"}}, "route": object{"default_domain_resolver": "dns-local", "rules": []object{{"action": "resolve", "server": "dns-local"}, {"type": "logical", "mode": "and", "rules": []object{{"ip_is_private": true}, {"port": port, "invert": true}}, "action": "reject"}}}}
+				core := startCore(t, binary, "upstream", upstream, func() { tcp.release(); udp.Close() }, secrets)
+				core.waitTCP(t, tcp.address())
+				f.snapshot.Exit.Outbounds = append(f.snapshot.Exit.Outbounds, exitlink.Instance{Revision: exitlink.Revision{ID: 2, Version: 1}, Kind: "socks5", Via: 1, Failure: "block", External: &exitlink.Proxy{Type: "socks5", Host: "proxy.test", Port: proxyPort, Username: "fixture", Password: "chain-test"}})
+				f.snapshot.Exit.Routes[2] = exitlink.RoutePolicy{Default: 2}
+			}
 			entryJSON, err := confgen.Build(f.snapshot, f.options)
 			if err != nil {
 				t.Fatal(err)
@@ -105,6 +114,12 @@ func TestExitLoopback(t *testing.T) {
 			entry := exitLoopbackServer(t, entryJSON, entryHosts, port)
 			exit := exitLoopbackServer(t, exitJSON, exitHosts, port)
 			exitRoute := exit["route"].(object)
+			if tc.name == "chain" {
+				exit["dns"] = hostsDNS(object{"proxy.test": "127.0.0.1", "all.test": "::1"})
+				// SOCKS5 negotiates its UDP relay port at runtime. This test-only
+				// exit may reach the loopback upstream and no non-loopback host.
+				exitRoute["rules"] = append([]any{object{"ip_cidr": "127.0.0.1/32", "action": "route", "outbound": "direct"}, object{"domain": "proxy.test", "action": "route", "outbound": "direct"}}, exitRoute["rules"].([]any)...)
+			}
 			exitRoute["rules"] = append([]any{object{"ip_cidr": "203.0.113.0/24", "port": port, "action": "route", "outbound": "direct", "override_address": "127.0.0.1"},
 				object{"ip_cidr": "203.0.113.0/24", "action": "reject"}}, exitRoute["rules"].([]any)...)
 			// A missed IP match on the entry must fail locally, never dial the WAN.

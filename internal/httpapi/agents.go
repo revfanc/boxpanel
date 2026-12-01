@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -106,6 +107,8 @@ func (a *api) agentJoin(w http.ResponseWriter, r *http.Request) {
 func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 	limit := int64(8 * 1024)
 	switch r.URL.Path {
+	case agent.Prefix + "/heartbeat":
+		limit = agent.MaxHeartbeatBody
 	case agent.TrafficPath:
 		limit = agent.MaxTrafficBody
 	case agent.InterfaceSamplesPath:
@@ -225,9 +228,22 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case agent.Prefix + "/heartbeat":
-		var in agent.Heartbeat
-		if !decodeResource(w, r, &in) {
+		var envelope struct {
+			agent.Heartbeat
+			ExitPayload json.RawMessage `json:"exit"`
+		}
+		media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mediaErr != nil || media != "application/json" || strictObject(body, &envelope) != nil {
+			writeError(w, 400, "invalid_argument", "节点心跳内容无效", "请升级节点并重新上报。")
 			return
+		}
+		in := envelope.Heartbeat
+		if in.Protocol >= agent.GlobalOutboundProtocol && envelope.ExitPayload != nil {
+			in.Exit = new(agent.ExitReport)
+			if strictObject(envelope.ExitPayload, in.Exit) != nil {
+				writeError(w, 400, "invalid_argument", "出口探测内容无效", "请升级节点并重新上报。")
+				return
+			}
 		}
 		if !agent.ValidMetadata(in.Version, 128) || in.Uptime < 0 || in.Protocol < 0 || !agent.ValidInterfaces(in.Interfaces) || !agent.ValidSyncError(in.SyncError) ||
 			!in.Metrics.Valid() || !in.RestartResult.Valid() || !in.Exit.Valid(in.Protocol) ||
@@ -426,7 +442,7 @@ func (a *api) serverRemove(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, fmt.Errorf("read remote server for removal: %w", err))
 		return
 	}
-	if !a.writeExitChange(w, r, id, 0, "", true, func(ctx context.Context, tx *sql.Tx) error {
+	if !a.writeInbound(w, r, false, func(ctx context.Context, tx *sql.Tx) error {
 		return a.opts.Agents.RemoveServer(ctx, tx, id)
 	}) {
 		return

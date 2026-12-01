@@ -78,25 +78,17 @@ func (m *Master) Desired(ctx context.Context, identity authenticated) (Desired, 
 	if err := tx.QueryRowContext(ctx, "SELECT protocol FROM servers WHERE id=?", identity.id).Scan(&protocol); err != nil {
 		return out, fmt.Errorf("read desired exit capability: %w", err)
 	}
-	if protocol < InboundRoutingProtocol {
-		var advanced bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_links WHERE entry_id=? AND name<>'') OR EXISTS(SELECT 1 FROM inbounds WHERE server_id=? AND route_policy IS NOT NULL)", identity.id, identity.id).Scan(&advanced); err != nil {
+	if protocol < GlobalOutboundProtocol {
+		// Older nodes interpret an absent exit as a request to erase their mirror.
+		// Hold their desired state while allowing heartbeats and automatic upgrades.
+		var used bool
+		if err := tx.QueryRowContext(ctx, "SELECT exit_used FROM servers WHERE id=?", identity.id).Scan(&used); err != nil {
 			return out, err
 		}
-		if advanced {
+		if used {
 			return out, ErrAgentUpgradeRequired
 		}
-	}
-	if protocol < ExternalProxyProtocol {
-		var external bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_links WHERE entry_id=? AND external_proxy IS NOT NULL)", identity.id).Scan(&external); err != nil {
-			return out, fmt.Errorf("read proxy capability requirement: %w", err)
-		}
-		if external {
-			return out, ErrAgentUpgradeRequired
-		}
-	}
-	if protocol >= ExitProtocol {
+	} else {
 		exits, err := db.ServerExitConfig(ctx, tx, identity.id)
 		if err != nil {
 			return out, err

@@ -106,29 +106,19 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 	for _, in := range s.Exit.Incoming {
 		secrets = append(secrets, in.Password)
 	}
-	for _, out := range s.Exit.Named {
+	for _, out := range s.Exit.Outbounds {
 		secrets = append(secrets, out.Password)
 		if out.External != nil {
 			secrets = append(secrets, out.External.Password)
 		}
-		p, err := db.ReadNamedProbe(ctx, tx, out.ID)
+		p, err := db.ReadProbe(ctx, tx, out.ID)
 		if err != nil {
 			return s, secrets, err
 		}
-		if s.NamedProbes == nil {
-			s.NamedProbes = make(map[int64]exitlink.Probe)
+		if s.Probes == nil {
+			s.Probes = make(map[int64]exitlink.Probe)
 		}
-		s.NamedProbes[out.ID] = p
-	}
-	if s.Exit.Outgoing != nil {
-		secrets = append(secrets, s.Exit.Outgoing.Password)
-		if proxy := s.Exit.Outgoing.External; proxy != nil {
-			secrets = append(secrets, proxy.Password)
-		}
-		s.ExitProbe, err = db.GetSetting(ctx, tx, db.ExitProbe)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		}
+		s.Probes[out.ID] = p
 	}
 	return s, secrets, err
 }

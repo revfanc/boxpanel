@@ -13,8 +13,9 @@ import (
 var ErrProxyBusy = errors.New("a proxy test is already pending")
 
 type ProxyTestCommand struct {
-	ID    string         `json:"id"`
-	Proxy exitlink.Proxy `json:"proxy"`
+	ID    string             `json:"id"`
+	Proxy *exitlink.Proxy    `json:"proxy,omitempty"`
+	Via   *exitlink.Instance `json:"via,omitempty"`
 }
 
 type ProxyTestResult struct {
@@ -27,12 +28,12 @@ type pendingProxyTest struct {
 	result  chan string
 }
 
-func (m *Master) TestNodeProxy(ctx context.Context, id int64, proxy exitlink.Proxy) (netip.Addr, error) {
+func (m *Master) TestNodeOutbound(ctx context.Context, id int64, proxy *exitlink.Proxy, via *exitlink.Instance) (netip.Addr, error) {
 	token, err := auth.RandomToken(16)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("create proxy test ID: %w", err)
 	}
-	job := &pendingProxyTest{command: ProxyTestCommand{ID: token, Proxy: proxy}, result: make(chan string, 1)}
+	job := &pendingProxyTest{command: ProxyTestCommand{ID: token, Proxy: proxy, Via: via}, result: make(chan string, 1)}
 	m.proxyMu.Lock()
 	if m.proxyTests[id] != nil {
 		m.proxyMu.Unlock()
@@ -76,11 +77,13 @@ func (m *Master) FinishProxyTest(identity authenticated, result ProxyTestResult)
 }
 
 func (n *Node) runProxyTest(ctx context.Context, cmd ProxyTestCommand) {
-	probe := n.ProbeProxy
-	if probe == nil {
-		probe = TestProxy
+	var ip netip.Addr
+	var err error
+	if n.ProbeProxy != nil {
+		ip, err = n.ProbeProxy(ctx, cmd.Proxy, cmd.Via)
+	} else {
+		ip, err = TestOutbound(ctx, n.SingboxBinary, cmd.Proxy, cmd.Via)
 	}
-	ip, err := probe(ctx, cmd.Proxy)
 	result := ProxyTestResult{ID: cmd.ID}
 	if err == nil && ip.IsValid() {
 		result.IP = ip.String()

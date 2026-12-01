@@ -1,4 +1,4 @@
-// Package exitlink defines the private, single-hop configuration shared between
+// Package exitlink defines global outbound definitions and the private dial configuration shared between
 // the main panel, its agents and the sing-box configuration generator.
 package exitlink
 
@@ -22,8 +22,6 @@ const (
 	PortFirst     = 20000
 	PortLast      = 29999
 
-	Split        = "split"
-	All          = "all"
 	Block        = "block"
 	Fallback     = "direct"
 	ProbeEvery   = 30 * time.Second
@@ -35,39 +33,20 @@ const (
 	StreamingPreset = "streaming"
 )
 
-type Policy struct {
-	Mode    string `json:"mode"`
-	Failure string `json:"failure"`
-	Rules   Rules  `json:"rules"`
-}
-
 type Rules struct {
 	Presets        []string `json:"presets"`
 	Domains        []string `json:"domains"`
 	DomainSuffixes []string `json:"domain_suffixes"`
 }
 
-func (o *Outbound) UsesPreset(name string) bool {
-	return o != nil && (o.Mode == Split || o.Mode == "") && slices.Contains(o.Rules.Presets, name)
-}
-
-func (p *Policy) Normalize() error {
-	if p.Mode == "" {
-		p.Mode = Split
-	}
-	if p.Failure == "" {
-		p.Failure = Block
-	}
-	if p.Mode != Split && p.Mode != All || p.Failure != Block && p.Failure != Fallback {
-		return errors.New("select split or all and block or direct")
-	}
-	p.Rules.Presets = sortedUnique(p.Rules.Presets)
-	for _, name := range p.Rules.Presets {
+func (p *Rules) Normalize() error {
+	p.Presets = sortedUnique(p.Presets)
+	for _, name := range p.Presets {
 		if name != AIPreset && name != StreamingPreset {
 			return errors.New("choose AI or streaming presets")
 		}
 	}
-	for _, list := range []*[]string{&p.Rules.Domains, &p.Rules.DomainSuffixes} {
+	for _, list := range []*[]string{&p.Domains, &p.DomainSuffixes} {
 		if len(*list) > 128 {
 			return errors.New("use at most 128 domains per list")
 		}
@@ -126,29 +105,32 @@ type Inbound struct {
 	Password string `json:"password"`
 }
 
+// Outbound is a global definition. Proxy credentials are private to the controller.
 type Outbound struct {
-	Name string `json:"name,omitempty"`
+	ID                  int64
+	Name, Kind, Failure string
+	ExitID, ViaID       int64
+	External            *Proxy
+}
+
+// Instance is the entry-specific dial configuration. ID is the global outbound ID.
+type Instance struct {
 	Revision
-	External *Proxy `json:"external_proxy,omitempty"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Password string `json:"password"`
-	Policy
+	Kind     string `json:"kind"`
+	External *Proxy `json:"proxy,omitempty"`
+	Address  string `json:"address,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Password string `json:"password,omitempty"`
+	Via      int64  `json:"via,omitempty"`
+	Failure  string `json:"failure"`
 }
-
-// Configuration contains secrets. Only a local apply or the authenticated
-// desired state for a participating server may receive it.
 type Configuration struct {
-	Outgoing *Outbound             `json:"outgoing,omitempty"`
-	Named    []Outbound            `json:"named,omitempty"`
-	Routes   map[int64]RoutePolicy `json:"routes,omitempty"`
-	Incoming []Inbound             `json:"incoming,omitempty"`
+	Outbounds []Instance            `json:"outbounds,omitempty"`
+	Routes    map[int64]RoutePolicy `json:"routes,omitempty"`
+	Incoming  []Inbound             `json:"incoming,omitempty"`
 }
 
-func (c Configuration) Empty() bool {
-	return c.Outgoing == nil && len(c.Incoming) == 0 && !c.HasInboundRouting()
-}
-
+func (c Configuration) Empty() bool { return len(c.Outbounds)+len(c.Routes)+len(c.Incoming) == 0 }
 func (i Inbound) Validate() error {
 	if i.ID <= 0 {
 		return errors.New("invalid exit inbound identity")
@@ -156,18 +138,26 @@ func (i Inbound) Validate() error {
 	return validateEndpoint(i.Source, i.Port, i.Password)
 }
 
-func (o *Outbound) Normalize() error {
+func (o Instance) Validate() error {
 	if o.ID <= 0 || o.Version <= 0 {
 		return errors.New("invalid exit link revision")
 	}
+	if o.Failure != Block && o.Failure != Fallback {
+		return errors.New("invalid outbound failure policy")
+	}
 	if o.External != nil {
+		if o.Kind != o.External.Type || o.Via < 0 {
+			return errors.New("invalid external outbound")
+		}
 		if err := o.External.Validate(); err != nil {
 			return err
 		}
+	} else if o.Kind != "managed" || o.Via != 0 {
+		return errors.New("invalid managed outbound")
 	} else if err := validateEndpoint(o.Address, o.Port, o.Password); err != nil {
 		return err
 	}
-	return o.Policy.Normalize()
+	return nil
 }
 
 func validateEndpoint(address string, port int, password string) error {
@@ -194,22 +184,27 @@ func NewPassword() (string, error) {
 }
 
 type Probe struct {
-	Revision
-	CheckedAt  int64 `json:"checked_at"`
-	Failures   int   `json:"failures"`
-	Available  *bool `json:"available,omitempty"`
-	PolicyDown bool  `json:"policy_down,omitempty"`
+	IPCheckedAt int64  `json:"ip_checked_at,omitempty"`
+	ID          int64  `json:"outbound_id"`
+	Version     int64  `json:"revision"`
+	ExitIP      string `json:"exit_ip,omitempty"`
+	CheckedAt   int64  `json:"checked_at"`
+	Failures    int    `json:"failures"`
+	Available   *bool  `json:"available,omitempty"`
+	PolicyDown  bool   `json:"policy_down,omitempty"`
 }
 
+func (p Probe) Revision() Revision { return Revision{p.ID, p.Version} }
+
 func (p Probe) DownFor(revision Revision) bool {
-	return p.Revision == revision && p.PolicyDown
+	return p.Revision() == revision && p.PolicyDown
 }
 
 // WithResult waits for two failures before changing the policy. A successful
 // probe recovers immediately.
 func (p Probe) WithResult(revision Revision, now time.Time, success bool) Probe {
-	if p.Revision != revision {
-		p = Probe{Revision: revision}
+	if p.Revision() != revision {
+		p = Probe{ID: revision.ID, Version: revision.Version}
 	}
 	p.CheckedAt = now.Unix()
 	if success {

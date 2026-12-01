@@ -58,14 +58,34 @@
       "connect_timeout": "4s"
     },
     {
-      "routing_mark": 3087007745,
-      "type": "direct",
-      "tag": "bp-meter-1"
+      "detour": "bp-exit-probe-32-1",
+      "username": "fixture",
+      "version": "5",
+      "type": "socks",
+      "tag": "bp-exit-probe-71-3",
+      "server": "proxy.example.org",
+      "server_port": 8080,
+      "password": "fixture-proxy-pass"
     },
     {
-      "routing_mark": 3087007746,
-      "type": "direct",
-      "tag": "bp-meter-2"
+      "routing_mark": 3087007745,
+      "type": "shadowsocks",
+      "tag": "bp-meter-1-via-32",
+      "server": "198.51.100.2",
+      "server_port": 20000,
+      "method": "2022-blake3-aes-256-gcm",
+      "password": "ampqampqampqampqampqampqampqampqampqampqamo=",
+      "connect_timeout": "4s"
+    },
+    {
+      "detour": "bp-meter-1-via-32",
+      "username": "fixture",
+      "version": "5",
+      "type": "socks",
+      "tag": "bp-meter-1",
+      "server": "proxy.example.org",
+      "server_port": 8080,
+      "password": "fixture-proxy-pass"
     }
   ],
   "route": {
@@ -85,96 +105,7 @@
         ]
       },
       {
-        "action": "resolve",
-        "server": "dns-local",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "vless-reality-443"
-            ]
-          },
-          {
-            "domain": [
-              "fallback.example.org"
-            ]
-          }
-        ]
-      },
-      {
-        "action": "reject",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "vless-reality-443"
-            ]
-          },
-          {
-            "domain": [
-              "fallback.example.org"
-            ]
-          },
-          {
-            "ip_is_private": true
-          }
-        ]
-      },
-      {
         "outbound": "bp-meter-1",
-        "action": "route",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "vless-reality-443"
-            ]
-          },
-          {
-            "domain": [
-              "fallback.example.org"
-            ]
-          },
-          {
-            "auth_user": [
-              "alice"
-            ]
-          }
-        ]
-      },
-      {
-        "action": "resolve",
-        "server": "dns-local",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "vless-reality-443"
-            ]
-          }
-        ]
-      },
-      {
-        "action": "reject",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "vless-reality-443"
-            ]
-          },
-          {
-            "ip_is_private": true
-          }
-        ]
-      },
-      {
-        "outbound": "bp-meter-2",
         "action": "route",
         "type": "logical",
         "mode": "and",

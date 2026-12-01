@@ -314,12 +314,16 @@ func TestPresetRulesRollbackAndOfflineStartup(t *testing.T) {
 		t.Run(preset.Name, func(t *testing.T) {
 			ctx := t.Context()
 			f := newApplyFixture(t)
-			if _, err := f.conn.Exec(`INSERT INTO exit_links(entry_id,external_proxy,port,password,mode,failure,rules)
-		VALUES(1,'{"type":"https","host":"proxy.example.org","port":443}',443,'','split','block',json_object('presets',json_array(?)))`, preset.Name); err != nil {
+			if err := db.SetSetting(ctx, f.conn, db.ClashAPIPort, 26001); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.conn.Exec(`INSERT INTO outbounds(id,name,kind,external_proxy,failure) VALUES(1,'test','https','{"type":"https","host":"proxy.example.org","port":443}','block');
+ INSERT INTO exit_links(entry_id,outbound_id) VALUES(1,1);
+ INSERT INTO inbounds(tag,port,protocol,options,route_policy,created_at,updated_at) VALUES('hy',8443,'hysteria2','{"sni":"www.bing.com","cert_mode":"self_signed"}',json_object('default',0,'rules',json_array(json_object('match',json_object('presets',json_array(?)),'outbound',1))),0,0)`, preset.Name); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.m.Startup(ctx); err != nil {
-				t.Fatal(err)
+				t.Fatal(err, errors.Unwrap(err))
 			}
 			anchor := map[string]string{"ai": "chatgpt.com", "streaming": "netflix.com"}[preset.Name]
 			if raw := string(readFile(t, f.path)); !strings.Contains(raw, anchor) || !strings.Contains(raw, "ip_cidr") {

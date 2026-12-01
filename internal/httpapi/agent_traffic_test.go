@@ -62,7 +62,11 @@ func TestAgentTrafficReportValidationAndAccounting(t *testing.T) {
 		})
 		requireStatus(t, w, status)
 	}
-	report := fmt.Sprintf(`{"samples":[],"routes":[{"bucket":%d,"inbound_id":7,"tag":"eu","target":"fallback/media","up":18,"down":11}]}`, now.Load()/3600*3600)
+	const heartbeat = "/panel" + agent.Prefix + "/heartbeat"
+	send(heartbeat, `{"version":"test","protocol":6,"exit":{"probe":{"id":1}}}`, edge, edgeKey, 200)
+	send(heartbeat, `{"version":"test","protocol":7,"exit":{"probe":{"id":1}}}`, edge, edgeKey, 400)
+	send(heartbeat, `{"version":"test","protocol":7,"exit":{"probes":[]}}`, edge, edgeKey, 200)
+	report := fmt.Sprintf(`{"samples":[],"routes":[{"bucket":%d,"inbound_id":7,"tag":"eu","target":"fallback/o8","up":18,"down":11}]}`, now.Load()/3600*3600)
 	for i := 0; i < 2; i++ {
 		send("/panel"+agent.InterfaceSamplesPath, report, edge, edgeKey, 204)
 	}
@@ -104,7 +108,7 @@ func TestAgentTrafficReportValidationAndAccounting(t *testing.T) {
 	}
 	send(path, string(tooManyBody), edge, edgeKey, 400)
 	send(path, first+strings.Repeat(" ", agent.MaxTrafficBody), edge, edgeKey, 413)
-	send("/panel"+agent.Prefix+"/heartbeat", `{"version":"test"}`+strings.Repeat(" ", 8192), edge, edgeKey, 401)
+	send("/panel"+agent.Prefix+"/heartbeat", `{"version":"test"}`+strings.Repeat(" ", agent.MaxHeartbeatBody), edge, edgeKey, 413)
 	assertUsage(2, 3)
 	if _, err := conn.Exec(`CREATE TABLE traffic_test_fk (id INTEGER REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED);
 		CREATE TRIGGER traffic_test_abort AFTER UPDATE OF traffic_up ON users
@@ -169,7 +173,7 @@ func TestAgentTrafficReportValidationAndAccounting(t *testing.T) {
 		userEpoch != 1 || cycleUp != 0 || cycleDown != 7 || totalUp != math.MaxInt64 || totalDown != 36 {
 		t.Fatal("unexpected post-reset cycle or lifetime totals", userEpoch, cycleUp, cycleDown, totalUp, totalDown, err)
 	}
-	if err := master.Remove(t.Context(), edge); err != nil {
+	if err := master.Remove(t.Context(), edge, nil); err != nil {
 		t.Fatal(err)
 	}
 	send(path, reset, edge, edgeKey, 401)

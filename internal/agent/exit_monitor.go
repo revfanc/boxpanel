@@ -17,12 +17,14 @@ import (
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/firewall"
+	"github.com/revfanc/boxpanel/internal/outbound"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 	"github.com/revfanc/boxpanel/internal/traffic"
 )
 
 type ExitMonitor struct {
+	SingboxBinary  string
 	Writer, Reader *sql.DB
 	Manager        interface {
 		Apply(context.Context, singbox.Mutation) error
@@ -74,6 +76,10 @@ func (m *ExitMonitor) tick(ctx context.Context) {
 		}
 	}
 	if m.ManageAddresses {
+		if err := m.expireTests(ctx); err != nil && m.Logger != nil {
+			m.Logger.Warn("临时测试链路清理失败，将在下一轮重试。")
+		}
+
 		if err := m.ReconcilePublicIPs(ctx); err != nil && ctx.Err() == nil && m.Logger != nil {
 			m.Logger.Warn("公网 IP 变更尚未生效，请检查 sing-box 和防火墙。系统将在下一轮重试。")
 		}
@@ -98,7 +104,7 @@ func (m ExitMonitor) currentTime() time.Time {
 
 func (m ExitMonitor) checkLink(ctx context.Context) error {
 	config, err := db.ReadLocalExit(ctx, m.Reader)
-	if err != nil || config.Outgoing == nil && len(config.Named) == 0 {
+	if err != nil || len(config.Outbounds) == 0 {
 		return err
 	}
 	port, err := db.GetSetting(ctx, m.Reader, db.ClashAPIPort)
@@ -109,27 +115,21 @@ func (m ExitMonitor) checkLink(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	outbounds := config.Named
-	if config.Outgoing != nil {
-		outbounds = append(outbounds, *config.Outgoing)
-	}
+	outbounds := config.Outbounds
 	// Probe independent paths together so one timeout does not delay every path.
 	results := make([]error, len(outbounds))
 	var wg sync.WaitGroup
 	for i, out := range outbounds {
-		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out) })
+		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out, config.Instance(out.Via)) })
 	}
 	wg.Wait()
 	return errors.Join(results...)
 }
 
-func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Outbound) error {
+func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Instance, via *exitlink.Instance) error {
 	revision := out.Revision
 	readProbe := func(q db.SettingsDB) (exitlink.Probe, error) {
-		if out.Name != "" {
-			return db.ReadNamedProbe(ctx, q, out.ID)
-		}
-		return db.GetSetting(ctx, q, db.ExitProbe)
+		return db.ReadProbe(ctx, q, out.ID)
 	}
 	before, err := readProbe(m.Reader)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -145,6 +145,16 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 	}
 	now := m.currentTime()
 	result := before.WithResult(revision, now, success)
+	if success && m.probe == nil && (result.IPCheckedAt == 0 || now.Unix()-result.IPCheckedAt >= 300) {
+		result.IPCheckedAt = now.Unix()
+		if out.Kind == "managed" {
+			via = &out
+		}
+		if ip, err := TestOutbound(ctx, m.SingboxBinary, out.External, via); err == nil {
+			result.ExitIP = ip.String()
+		}
+	}
+
 	update := func(result exitlink.Probe) singbox.Mutation {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			local, err := db.LocalServerID(ctx, tx)
@@ -155,10 +165,7 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 			if err != nil {
 				return err
 			}
-			active := current.Outgoing
-			if out.Name != "" {
-				active = current.OutboundNamed(out.Name)
-			}
+			active := current.Instance(out.ID)
 			if active == nil || active.Revision != revision {
 				return errObsoleteExitProbe
 			}
@@ -166,16 +173,10 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if prior.Revision == revision && prior.CheckedAt >= result.CheckedAt {
+			if prior.Revision() == revision && prior.CheckedAt >= result.CheckedAt {
 				return errObsoleteExitProbe
 			}
-			var linkID int64
-			if out.Name != "" {
-				linkID = out.ID
-				err = db.SaveNamedProbe(ctx, tx, result)
-			} else {
-				err = db.SetSetting(ctx, tx, db.ExitProbe, result)
-			}
+			err = db.SaveProbe(ctx, tx, result)
 			if err != nil {
 				return err
 			}
@@ -183,7 +184,7 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 				if m.OnTransition == nil {
 					return nil
 				}
-				return m.OnTransition(ctx, tx, local, linkID, ip, time.Unix(incident, 0), now, recovered)
+				return m.OnTransition(ctx, tx, local, out.ID, ip, time.Unix(incident, 0), now, recovered)
 			})
 		}
 	}
@@ -309,4 +310,13 @@ func (m ExitMonitor) update(ctx context.Context, update singbox.Mutation) error 
 		return fmt.Errorf("commit exit monitor transaction: %w", err)
 	}
 	return nil
+}
+
+func (m ExitMonitor) expireTests(ctx context.Context) error {
+	var expired bool
+	if err := m.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM outbound_tests WHERE expires_at<=?)", m.currentTime().Unix()).Scan(&expired); err != nil || !expired {
+		return err
+	}
+	_, err := outbound.Change(ctx, m.Writer, func(ctx context.Context, tx *sql.Tx) error { return outbound.ExpireTests(ctx, tx, m.currentTime()) }, m.Manager)
+	return err
 }
