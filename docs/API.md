@@ -270,7 +270,7 @@ T9.3：远端行返回 `auto_upgrade`（布尔，默认 false），本机不返�
 ### 节点 API（T8.2–T9.6）
 
 前缀为 `/{web_path}/api/agent/v1`，只接受 HTTPS。带请求体的 POST 使用 `application/json`。节点使用签名认证。
-请求体限 8 KiB，`/traffic` 限 1 MiB，`/interface-samples` 限 256 KiB，`/logs` 限 2 MiB。
+请求体限 8 KiB，`/heartbeat` 为 32 KiB（最多 64 个实例探测），`/traffic` 限 1 MiB，`/interface-samples` 限 256 KiB，`/logs` 限 2 MiB。
 路径不含查询参数。所有 base64url 值均不带填充。
 
 | 方法 | 路径 | 请求与成功响应 |
@@ -284,7 +284,7 @@ T9.3：远端行返回 `auto_upgrade`（布尔，默认 false），本机不返�
 | POST | `/logs` | `{id,batch_id,snapshot,lines}`，204 确认该批日志 |
 | POST | `/proxy-test-result` | `{id,ip?}`，204，失败时省略 `ip` |
 
-当前协议为 4，普通同步的最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
+当前协议为 7，普通同步的最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
 其签名认证通过的期望状态、流量、网卡样本及公开密钥请求返回 `426 agent_upgrade_required`。心跳回复的
 `version` / `protocol` 属于主控，`interface` 是该节点的网卡偏好，空字符串表示自动检测。
 `interfaces` 是最多 32 个互不重复的非回环 Linux 网卡名称。省略时保留上次选择列表，空数组会清空列表。
@@ -337,17 +337,11 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 失败使用配置同步中的适用错误码或 `interrupted`。主控只接受匹配当前待处理指令的结果，重放旧结果不影响新指令。
 冻结或退役的只读主控和验证候选地址的探测均不下发日志请求与重启指令。
 
-T9.6 期望状态 `exit` 只发给已经报告协议 3+ 的参与节点。同一个节点可以同时收到
-`outgoing:{id,revision,address,port,password,mode,failure,rules}` 和
-`incoming:[{id,source,port,password}]`。`address` 是出口公网 IP，`source` 是入口公网 IP。
-字段缺失表示没有相应方向的链路。节点将该字段与用户入站镜像一起生效。管理页面、公开订阅和预览均不传链路凭证。
+协议 7 通过签名的 `GET /desired` 定向下发 `exit`。入口的 `outbounds` 包含直接引用的出站和经由的托管跳，元素为 `{id,kind,revision,failure,address?,port?,password?,proxy?,via?}`。名称只在主控显示。`routes` 按用户入站 ID 返回下文的策略；托管服务器只收到 `incoming:[{id,source,port,password}]`。同一服务器可以同时承担两个角色。空集合可以省略。
 
-协议 3+ 节点识别主控支持后，心跳可添 `exit:{probe?,usage?,ports?}`。`probe` 包含
-`{id,revision,checked_at,failures,available,policy_down?}`。`checked_at` 为 UTC Unix 秒，
-`available` 是已经确认的探测结果，`policy_down` 表示入口已应用故障路由。主控只接收签名身份属于当前入口、
-版本匹配且时间更新的结果。`usage:{up,down}` 是作为出口的非负累计字节，重试保留各方向的最高值。
-`ports` 为 1250 字节位图，经 zlib 压缩后用无填充标准 Base64 编码，表示 20000–29999 中在 TCP 或 UDP 上监听的端口。
-位序从字节 0 最低位开始。与协议 2 主控联系时不发送该字段，收到严格解码 400 时会去掉它重试。
+协议 7 心跳的 `exit` 可以包含 `ports`、`usage:{up,down}` 和 `probes:[{outbound_id,revision,checked_at,failures,available,policy_down?,exit_ip?,ip_checked_at?}]`。主控按签名入口、出站 ID 和修订号记录更新的结果。连续两次失败确认故障，一次成功恢复；`policy_down` 表示已经生效的策略。端口清单是 20000–29999 范围的 1250 字节位图，经 zlib 压缩及无填充标准 Base64 编码。转发流量为绝对计数，两方向分别去重。
+
+协议 2–6 的常规心跳及升级指令继续工作。曾参与出口的低版本入口或托管节点读取期望状态时收到 426 `agent_upgrade_required`，继续运行上次生效的配置。升级至 7 后主控重新推进期望版本。未参与出口的协议 2 节点可继续同步普通入站。
 
 曾参与出口链路的节点被移除后，原公钥只能用于验证心跳并回复 `410 exit_server_removed`。
 节点据此在本机生效空出口镜像并清理相应防火墙。该身份访问其他节点接口仍返回 401。
@@ -381,37 +375,40 @@ T9.6 期望状态 `exit` 只发给已经报告协议 3+ 的参与节点。同一
   用量榜按当期用量排序，到期榜按截止时间排序且限未来 72 小时内的启用用户，超额榜仅含启用且已达限额的用户。
   `unread`、`unread_count` 和 `recent` 沿用 T7.9 结构。
 
-### T9.6 出口服务器
+### 全局出站（T9.15）
 
-| 方法 | 路径 | 请求与成功响应 |
+以下接口位于管理 API 的 `/api/v1` 前缀下，需要管理员会话，写请求沿用 CSRF 校验。
+
+| 方法 | 路径 | 成功响应 |
 |---|---|---|
-| GET | `/servers/{id}/exit` | 200 `{server_id,address,supported,external_supported,link,candidates,forwarded}` |
-| PUT | `/servers/{id}/exit` | `{exit_server_id,mode?,failure?,rules?}` 或 `{external_proxy,mode?,failure?,rules?}`，204 |
-| DELETE | `/servers/{id}/exit` | 空请求体，停用此入口的出口，204 |
-| POST | `/servers/{id}/exit/test` | 请求体为代理参数，200 `{"ip":"…"}`，可在保存前调用 |
+| GET | `/outbounds` | 200，按名称排序的出站数组 |
+| POST | `/outbounds` | 201 `{"id":1}` |
+| GET | `/outbounds/{id}` | 200，出站及各入口实例的状态 |
+| PUT | `/outbounds/{id}` | 200 `{"id":1}`，整体替换定义 |
+| DELETE | `/outbounds/{id}` | 204 |
+| POST | `/outbounds/test` | 200 `{"ip":"…"}`，返回 HTTPS 回显服务看到的实际出口 IP |
+| GET | `/servers/{id}/exit` | 200 `{server_id,supported,instances,incoming,forwarded:{up,down}}` |
+| PUT、DELETE | `/servers/{id}/exit` | 410 `exit_resource_moved`，迁移到全局出站 |
 
-- `external_proxy` 与 `exit_server_id` 二选一。代理参数有 `type`（`socks5`、`http`、`https`）、`host`（公网 IP 或域名）、`port`（1–65535）。需要认证时同时填写 `username`、`password`，免认证时两者留空。
-- GET 对外部出口返回 `link.exit_server_id=0` 与 `link.external_proxy={type,host,port,username,has_password}`。编辑、测试已保存的代理时，提交 `use_saved_password:true` 可沿用原密码，要求协议、地址、端口、账号相同且请求未填写密码。
-- POST 测试直接接收上述代理参数。入口通过代理访问固定 HTTPS 服务取得来源 IP。测试独立于已保存链路、健康状态与分流规则。同一远程入口测试中返回 409，测试失败或等待节点超时返回 422。远程入口的 `external_supported` 要求协议 4，已管理服务器链路仍支持协议 3。
-- 远程测试指令 `proxy_test={id,proxy}` 随所选入口的心跳响应传递，节点向 `POST /api/agent/v1/proxy-test-result` 签名提交 `{id,ip?}`。指令随测试请求结束而释放。
+移除托管服务器时，每个随之删除的出站生成一个 `outbound_removed` 未读事件。关闭该事件的通知只停用外部投递，面板中仍可查看受影响的出站名称。
 
-- `id` 是入口服务器 ID。`link=null` 代表入口直连。非空记录返回保存的设置和内部端口 `port`，
-  最近确认的探测时间 `checked_at`（可为 null）及 `status`。状态为 `syncing`、`checking`、`available`、
-  `unavailable`（已阻断）、`fallback`（已回退）、`policy_pending`、`stale` 或 `upgrade_required`。
-- v0.7.1 起，`split` 下勾选 `streaming` 即启用 Netflix、Disney+ 的每日域名和 IP 规则。缓存与 `ai` 独立。已保存的选择在入口升级后自动生效。
-- 从 v0.7.0 起，入口在 `split` 模式选择 `rules.presets` 中的 `ai` 即启用每日更新的域名和目的 IP 分流。主控和远端使用相同的设置格式。远端入口升级前继续执行本机版本的规则。
-- `mode` 为 `split`（默认）或 `all`。`failure` 为 `block`（默认）或 `direct`。`rules` 有
-  `presets`（`ai`、`streaming`）、`domains` 和 `domain_suffixes`（各最多 128 条）。输入规范化为小写，
-  去掉末尾的点和重复项。仅提交 `exit_server_id` 时启用分流、阻断以及 AI 和流媒体预设。PUT 整体替换设置。`all` 保留规则以便切回 `split`；分流规则为空时全部直连。
-- `candidates` 排除本服务器和已移除服务器。每项包含 `{id,name,address,unavailable_reason?}`，原因可能为
-  `upgrade_required`、`pending`、`address_required`、`address_family` 或 `ports_pending`。
-  新链路的远程出口需在最近两分钟内上报端口。保存时重新检查两端身份、能力、公网地址和端口。
-  不满足条件返回 422，参数无效返回 400，端口用尽返回 409。全部接口需管理员会话，写操作检查 CSRF。
-- 只读的 `address` 为当前生效的链路地址。主控根据已保存的 `public_ip` 自动更新，等待生效时继续返回旧地址。IPv4 与 IPv6 需两端一致。
-  修改地址、换出口和停用均重新调和受影响两端。`X-Boxpanel-Apply` 沿用 `applied`、`queued` 或 `dev-db-only`。
-- `forwarded` 和 `GET /servers/{id}/traffic` 的可选 `exit_traffic` 为 `{up,down}`，单位字节，
-  汇总该出口向目标发送和收到的累计流量。已有充当出口记录的服务器才返回 `exit_traffic`。
-  此值不加到 `user_traffic` 或网卡计费中。通知事件增加 `exit_down`、`exit_recovered`，按入口和故障去重。
+创建与替换接受以下两种草稿。名称全局唯一，最多 64 字节，故障策略可选 `block`（默认）或 `direct`。全局最多新建至 64 个。
+
+```json
+{"name":"托管中转","kind":"managed","exit_id":3,"failure":"block"}
+```
+
+```json
+{"name":"办公代理","kind":"https","external_proxy":{"host":"proxy.example.org","port":443,"username":"user","password":"…"},"via_id":1,"failure":"block"}
+```
+
+外部类型可选 `socks5`、`http`、`https`；`external_proxy.type` 可省略，填写时须与 `kind` 一致。`via_id` 省略或为 0 时从入口直接拨号，其他值必须指向托管出站。更新时在 `external_proxy` 中传 `use_saved_password:true` 可沿用原密码，需要协议、主机、端口、账号一致且未填新密码。读取代理返回 `{type,host,port,username,has_password}`。
+
+列表与详情含 `id,name,kind,failure,exit_id,via_id,external_proxy?,instances,unhealthy`。实例含 `outbound_id,name,entry_id,entry_name,source,port?,status,checked_at?,exit_ip?`，仅托管链路显示内部端口。状态可为 `syncing`、`checking`、`available`、`unavailable`、`fallback`、`policy_pending`、`stale` 或 `upgrade_required`。服务器只读视图的两个列表分别按本机作为入口和托管目标筛选，转发计数独立于用户配额。
+
+测试请求在草稿上增加 `server_id`，编辑时可加 `id` 以复用密码。本机直接测试，节点在签名心跳中领取 `proxy_test:{id,proxy?,via?}`，通过签名的 `POST /proxy-test-result` 提交 `{id,ip?}`。需要托管跳时，主控临时申请限制入口源地址的独立监听，等待目标同步再测试。测试结束后清理，主控中断遗留的监听在租约到期后回收。入口测试冲突返回 409 `proxy_test_busy`，网络、认证或超时失败返回 422 `proxy_test_failed`。测试不修改入站路由。
+
+删除仍被引用的出站或将被经由的托管出站改为外部类型，返回 409 `outbound_in_use`，`error.inbounds`、`error.outbounds` 为引用 ID 数组。入口与直接或间接托管目标相同返回 400。缺少新鲜的托管端口快照返回 422 `exit_ports_pending`，协议不满足返回 422 `exit_upgrade_required`。配置写入的 `X-Boxpanel-Apply` 为 `applied`、`queued` 或 `dev-db-only`。
 
 ## 入站
 
@@ -818,20 +815,14 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
   失败代码包括 `unsafe_destination`、`timeout`、`network_error`、`http_error`、`invalid_response`、
   `provider_rejected`、`retry_expired` 或 `channel_disabled`。响应省略服务商正文和请求 URL。
 
-### T9.8 命名出站与入站策略
+### 入站出口策略（T9.15）
 
-`GET/PUT/DELETE /servers/{id}/exit` 和 `POST /servers/{id}/exit/test` 接受可选查询参数 `name`，省略时操作服务器默认出站。GET 返回 `routing_supported`、`has_default` 和按名称排序的 `outbounds`。名称可含字母、数字、内部空格、短横线和下划线，最多 64 字节。命名出站使用 `mode=all`，按入站设置匹配条件。引用中的出站返回 409 `outbound_in_use`。
-
-创建或修改入站时可传 `"route_policy":{"default":"direct","rules":[{"match":{"presets":["streaming"]},"outbound":"media"}]}`。`direct` 为本机直连，`default` 指服务器默认出站，其余值引用本服务器的命名出站。每条规则支持 `presets`、`domains`、`domain_suffixes`。最多 32 条，按顺序首次命中。更新省略字段时保留原策略，显式传 `"inherit"` 恢复继承。带自定义策略的入站迁移服务器时须重新指定策略。
-
-节点协议 5 的 `desired.exit` 可含 `named` 出站列表和按入站 ID 索引的 `routes`。心跳 `exit.probes` 逐条报告命名出站探测，`exit.probe` 继续报告默认出站。
+创建与修改入站可提交 `route_policy`，例如 `{"default":0,"rules":[{"match":{"presets":["streaming"],"domains":[],"domain_suffixes":[]},"outbound":12}]}`。所有目标均为整数出站 ID，0 表示直连。规则最多 32 条，按顺序首次命中，同一条内的匹配条件取并集。未匹配使用 `default`。保存 `{"default":0,"rules":[]}` 恢复全部直连，更新时省略字段会保留现有策略，包括更换服务器时。字符串策略返回 400。启用与停用的入站均持有引用；最后一个引用消失时，主控在同一事务中回收实例及托管监听。
 
 ### 流量趋势
 
 `GET /servers/{id}/traffic/history` 支持 `metric=user|interface|forwarded`，`GET /users/{id}/traffic/history` 汇总该用户在各服务器的代理用量。两者支持 `range=24h|7d|30d`，默认最近 24 个小时桶，包含当前未结束的小时；7 天和 30 天包含 UTC 当天。每个响应返回 `metric`、`as_of`（Unix 秒）、`step`（桶宽秒数）和连续排列的 `points`。每项包含起点 `at` 以及 `usage:{up,down}`（字节）。没有记录的时段 `usage` 为 `null`。网卡方向为 TX/RX，用户与转发均为服务器发往目的地/收到的字节。
 
-命名出站 PUT 接受 `shared:true`。GET 的 `shared_outbounds` 为可选择的共享名称，未附加到本机的配置显示 `detached`。修改共享定义同步全部已附加实例，删除前检查全部入站引用。
-
-服务器流量历史新增 `metric=inbound|outbound` 和可选 `dimension`；响应列出选定时段内的 `dimensions`。节点协议 6 在签名采样通道发送按原 UTC 小时汇总的累计值，重复发送取最大值。
+服务器流量历史还支持 `metric=inbound|outbound` 和可选的 `dimension`。按实际出站查询时，`dimensions` 使用 `direct`、`o<ID>` 或 `fallback/o<ID>`，`outbound_names` 将 `o<ID>` 映射为当前名称。节点按原 UTC 小时上报绝对值，主控按计数来源去重再汇总到出站。
 
 订阅和用户链接会略过证书过期、指纹不符或缺少证书的 Hysteria2 入站，其余可用节点正常返回；全部失效时返回原有不可用错误。

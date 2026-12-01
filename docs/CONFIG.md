@@ -648,7 +648,7 @@ Linux root+nft+ip+unshare 在私有 network namespace 做真实双栈 TCP/UDP �
 初始域名快照取自 [MetaCubeX/meta-rules-dat 的规则数据](https://github.com/MetaCubeX/meta-rules-dat/blob/2dde1a519985f7822ed291c498f31e52a4621851/geo/geosite/category-ai-%21cn.list)。语音 IP 快照保留上游 JSON 的 `creationTime`。
 
 [MetaCubeX AI 域名源](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-%21cn.list) · [OpenAI 语音目的地址](https://openai.com/chatgpt-voice.json) · [OpenAI 官方网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
-`exit_split`、`exit_all`、`exit_blocked`、`exit_fallback` golden 覆盖规则顺序和标记，用锁定版 `sing-box check` 校验。
+`ordered_routes`、`managed_route`、`chained_blocked`、`chained_fallback` golden 覆盖规则顺序和标记，用锁定版 `sing-box check` 校验。
 `TestExitLoopback` 为同一域名在入口和出口配置不同的 DNS 答案，在回环网络验证 TCP 和 UDP 使用哪一端的解析结果，并检查私有目标拦截。
 
 ### 流媒体出口规则
@@ -674,3 +674,9 @@ HTTP 和 HTTPS 出口只转发 TCP。SOCKS5 的 UDP 取决于上游是否支持 
 Linux 为入站、用户、实际出站组合分配持久路由标记（0xb8000001–0xb8ffffff）。nftables 在同一包上累计用户及路由计数；直连和故障回退分别计量，均先解析并拒绝私有地址。
 
 本机 Hysteria2 自签证书在到期前 7 天自动续签，已到期的证书也可在启动时恢复。新证书通过完整配置校验并生效后发布新指纹；失败保留原证书和配置。使用证书固定的客户端需刷新订阅。
+
+### T9.15 链式出站
+
+全局定义的名称仅用于管理界面。节点使用出站 ID 生成探测和路由标签。外部代理的 `detour` 指向托管 Shadowsocks 跳；探测标签也使用相同路径。设置 `detour` 后，上游承担实际拨号。启用用户或按路由计量时，入口给该流量生成带对应 `routing_mark` 的托管跳。托管跳故障时，依赖它的外部出站按各自的故障策略处理。HTTP/HTTPS 只支持 TCP；SOCKS5 的 UDP 需要代理支持 UDP ASSOCIATE。
+
+[sing-box 1.14.4 拨号字段](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/shared/dial.md) · [SOCKS 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/socks.md) · [HTTP 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/http.md)
