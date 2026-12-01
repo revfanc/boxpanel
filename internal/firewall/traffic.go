@@ -188,6 +188,40 @@ func trafficBatch(raw []byte, desired []int64, meters ...RouteMeter) (string, er
 	return strings.Join(commands, "\n"), nil
 }
 
+// PurgeAccounting removes the managed nftables tables after both services
+// have stopped, including counters that normal synchronization retains.
+func (m *Manager) PurgeAccounting(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.noop {
+		return nil
+	}
+	if _, err := m.runner.LookPath("nft"); err != nil {
+		return nil
+	}
+	raw, err := m.runner.Run(ctx, "nft", "-j", "list", "tables")
+	if err != nil {
+		return fmt.Errorf("list nftables accounting tables: %w", err)
+	}
+	var rules trafficRuleset
+	if json.Unmarshal(raw, &rules) != nil || rules.NFTables == nil {
+		return fmt.Errorf("invalid nftables table inventory")
+	}
+	var commands []string
+	for _, obj := range rules.NFTables {
+		if t := obj.Table; t != nil && t.Family == "inet" && (t.Name == TrafficTable || t.Name == exitTable) {
+			commands = append(commands, "delete table inet "+t.Name)
+		}
+	}
+	if len(commands) == 0 {
+		return nil
+	}
+	if _, err := m.runner.Run(ctx, "nft", strings.Join(commands, "\n")); err != nil {
+		return fmt.Errorf("delete managed nftables accounting tables: %w", err)
+	}
+	return nil
+}
+
 func (m *Manager) syncTraffic(ctx context.Context, desired []int64, meters ...RouteMeter) error {
 	if _, err := m.runner.LookPath("nft"); err != nil {
 		return fmt.Errorf("nftables is required; install nftables and retry")

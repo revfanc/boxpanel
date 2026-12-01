@@ -45,6 +45,8 @@ update：主控缺少 nft 时先补齐系统依赖，然后下载新版 boxpanel
 脚本不初始化/重置 DB、不安装/升级 sing-box；`serve` 仍按既有约定迁移 DB 并执行 Startup/Apply，
 因此“不动 DB 与 sing-box”不表示阻止正常启动时的重新生效。失败尝试恢复旧二进制并重启，
 不回退数据库迁移、不声称整机事务回滚；旧版也无法启动时提示检查数据库兼容性和 journal。
+v0.9.0 使用旧版出口结构的数据库无法直接升级到 v1.0.x。请备份旧数据、记录需要重建的配置，
+再重装并重新配置。启动失败的具体兼容性提示见 `journalctl -u boxpanel`。
 
 uninstall：二次确认 → 停服务、删单元 → 清防火墙规则与端口跳跃规则 → 询问是否保留 `/etc/boxpanel`（默认保留，提示路径）。
 
@@ -453,7 +455,7 @@ Linux 生产统计必须有 `nft` 及 NET_ADMIN 权限，安装/更新在缺失�
 请为 `0xb7000001–0xb7ffffff` 预留 socket/conntrack mark，勿用于其他策略路由。
 
 `internal/firewall.TestKernelTrafficCounters` 仅 Linux root+nft+ip+unshare 且有 network namespace
-权限时执行，在隔离 namespace 验证 IPv4/IPv6 TCP/UDP 短连接、归属及保留计数器；其余环境 Skip。
+权限时执行，在隔离 namespace 验证 IPv4/IPv6 TCP/UDP 短连接、归属、运行期保留计数器及清理残表；其余环境 Skip。
 `TestTrafficLoopback` 同样隔离执行真实计数，缺条件只跳过计数子断言，仍测试两协议连通性。
 原 `TestLoopback`、原 Skip 条件不变；macOS status 9 仍需沙箱外复跑。平台专用 routing_mark
 在 macOS check 的明确限制及校验副本规则见 CONFIG §7。统计口径/重启和删除边界见 SPEC §14。
@@ -601,6 +603,30 @@ boxpanel set-master 'https://<新主控地址>:2053/<原面板路径>/'
 主控移除出口链路的节点后，可让节点重连收到清理指令。无法恢复连接、准备退役或重新加入时，在该节点停止
 `boxpanel` 和 `boxpanel-singbox`，执行 `boxpanel system firewall-cleanup`，然后执行 `boxpanel leave`。
 使用自定义数据目录或内核配置路径时，给清理命令传入相同路径参数。
+
+### 演练出口节点内核宕机
+
+在线节点发现自身受管内核停止后，会在同步时尝试重新生效配置并启动内核。要在保持节点面板在线时
+验证持续故障，在专用测试 VPS 上以 root 执行以下命令。启动条件要求本次的配置片段不存在。片段留在运行时目录时，节点重试也会跳过启动。
+
+```bash
+install -d /run/systemd/system/boxpanel-singbox.service.d
+drill_dropin=/run/systemd/system/boxpanel-singbox.service.d/90-boxpanel-exit-drill.conf
+printf '[Unit]\nConditionPathExists=!%s\n' "$drill_dropin" > "$drill_dropin"
+systemctl daemon-reload
+systemctl stop boxpanel-singbox.service
+systemctl is-active boxpanel-singbox.service   # 预期 inactive
+```
+
+从入口持续采样流量。入口每 30 秒探测一次，连续两次失败后执行入站配置的阻断或直连回退。
+结束演练时移除本次的临时条件，启动内核，再确认入口恢复经原出口转发。
+
+```bash
+rm /run/systemd/system/boxpanel-singbox.service.d/90-boxpanel-exit-drill.conf
+systemctl daemon-reload
+systemctl start boxpanel-singbox.service
+systemctl is-active boxpanel-singbox.service   # 预期 active
+```
 
 ### 使用购买的 ISP 代理
 

@@ -2,6 +2,7 @@ package firewall
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -77,6 +78,26 @@ func TestTrafficSyncPreservesCountersAndRemovesOnlyDeparted(t *testing.T) {
 		t.Fatal(batch, err)
 	}
 }
+func TestPurgeAccountingDeletesOnlyManagedTablesAndCanRetry(t *testing.T) {
+	const managed = `{"nftables":[{"table":{"family":"inet","name":"boxpanel_traffic"}},{"table":{"family":"inet","name":"boxpanel_exit"}},{"table":{"family":"inet","name":"custom"}},{"table":{"family":"ip","name":"boxpanel_traffic"}}]}`
+	const remaining = `{"nftables":[{"table":{"family":"inet","name":"custom"}},{"table":{"family":"ip","name":"boxpanel_traffic"}}]}`
+	const purge = "delete table inet boxpanel_traffic\ndelete table inet boxpanel_exit"
+	m, _ := fake(t, []string{"nft"},
+		cmd(managed, nil, "nft", "-j", "list", "tables"),
+		cmd("", fs.ErrPermission, "nft", purge),
+		cmd(managed, nil, "nft", "-j", "list", "tables"),
+		cmd("", nil, "nft", purge),
+		cmd(remaining, nil, "nft", "-j", "list", "tables"))
+	if err := m.PurgeAccounting(t.Context()); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("delete failure = %v", err)
+	}
+	for range 2 {
+		if err := m.PurgeAccounting(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestTrafficCounterParsingAndBounds(t *testing.T) {
 	raw := inventory(1, 2)
 	values, err := ParseCounters([]byte(raw))

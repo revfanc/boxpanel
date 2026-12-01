@@ -64,9 +64,9 @@ func (m *Manager) CleanupFirewall(ctx context.Context) error {
 	if err := m.firewall.Sync(ctx, previous, firewall.Plan{}); err != nil {
 		return fmt.Errorf("clean managed firewall rules (keep files and retry uninstall): %w", err)
 	}
-	if guard, ok := m.firewall.(exitFirewall); ok {
-		if err := guard.PurgeExit(ctx); err != nil {
-			return fmt.Errorf("clean exit counters: %w", err)
+	if cleaner, ok := m.firewall.(interface{ PurgeAccounting(context.Context) error }); ok {
+		if err := cleaner.PurgeAccounting(ctx); err != nil {
+			return fmt.Errorf("clean managed accounting tables (keep files and retry uninstall): %w", err)
 		}
 	}
 	return nil
