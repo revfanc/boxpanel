@@ -47,7 +47,7 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
   const moving = !!existing && !!target && target.id !== existing.server_id
   const routingServer = target?.id ?? existing?.server_id
   const [editedRoute, setRouteEdit] = useState<InboundRoutePolicy>()
-  const policy = editedRoute ?? existing?.route_policy ?? {default:0,rules:[]}
+  const policy = editedRoute ?? existing?.route_policy ?? {default:'direct' as const,failure:'block' as const,rules:[]}
   const changesConfig = !!editedRoute || moving || !existing || JSON.stringify(appliedFields(values)) !== JSON.stringify(appliedFields(inboundDefaults(protocol, existing)))
   const errors = form.formState.errors
   const save = useOperation()

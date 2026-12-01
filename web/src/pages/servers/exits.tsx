@@ -4,7 +4,7 @@ import { Notice, Panel } from '@/components/ResourceUI'
 import { zhCN as t } from '@/i18n/zh-CN'
 import { bytes } from '@/lib/format'
 import { serverExitQuery } from '@/lib/resources'
-import { Instances } from '@/pages/outbounds'
+import { Instances } from '@/pages/proxies'
 
 export function ServerExitTab({ serverID }: { serverID: number }) {
   const query = useQuery(serverExitQuery(serverID))

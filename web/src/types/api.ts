@@ -160,7 +160,7 @@ export interface TrafficHistory {
 }
 export type ExitPreset = 'ai' | 'streaming'
 export type ExitFailure = 'block' | 'direct'
-export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'fallback' | 'stale' | 'upgrade_required' | 'policy_pending'
+export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'offline' | 'removed' | 'address_required' | 'stale' | 'upgrade_required' | 'policy_pending'
 export interface DestinationMatch {presets: ExitPreset[]; domains: string[]; domain_suffixes: string[]}
 export type ProxyProtocol = 'socks5' | 'http' | 'https'
 export interface ExternalProxy {
@@ -170,17 +170,21 @@ export interface ExternalProxy {
   username: string
   has_password: boolean
 }
+export type ExitTarget = 'direct' | `p:${number}` | `s:${number}`
+export type TargetReason = 'self' | 'via_self' | 'removed' | 'offline' | 'upgrade_required' | 'address_required'
+export interface TargetChoice { via_unavailable?: boolean; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
+export interface ExitTargets {direct: 'direct'; servers: TargetChoice[]; proxies: TargetChoice[]}
 export interface InboundRoutePolicy {
-  default: number
-  rules: { match: DestinationMatch; outbound: number }[]
+  default: ExitTarget
+  failure: ExitFailure
+  rules: { match: DestinationMatch; target: ExitTarget }[]
 }
 export interface InstanceStatus {
-  outbound_id: number; name: string; entry_id: number; entry_name: string
-  source: string; port?: number; status: ExitLinkStatus; checked_at?: number; exit_ip?: string
+  target: ExitTarget; name: string; entry_id: number; entry_name: string
+  forwarded?: CycleBytes; source: string; port?: number; status: ExitLinkStatus; checked_at?: number; exit_ip?: string
 }
-export interface Outbound {
-  id: number; name: string; kind: 'managed' | ProxyProtocol; failure: ExitFailure
-  exit_id: number; via_id: number; external_proxy?: ExternalProxy
+export interface SavedProxy {
+  id: number; name: string; via_server_id: number; via_status?: TargetReason; proxy: ExternalProxy
   instances: InstanceStatus[]; unhealthy: number
 }
 export interface ServerExit {
@@ -296,7 +300,7 @@ export type BillingMode = 'out' | 'both' | 'max' | 'in'
 export type NotificationChannel = 'bark' | 'server_chan' | 'telegram'
 export type AlertKind = 'user_quota_80' | 'user_quota_100' | 'user_expiring' | 'user_expired' | 'user_stopped'
   | 'server_quota_80' | 'server_quota_90' | 'server_quota_100' | 'certificate_warning' | 'core_down' | 'core_recovered'
-  | 'server_offline' | 'server_recovered' | 'exit_down' | 'exit_recovered' | 'outbound_removed'
+  | 'server_offline' | 'server_recovered' | 'exit_down' | 'exit_recovered' | 'exit_target_unavailable' | 'exit_target_recovered'
 
 export interface AlertConfig {
   interface: string

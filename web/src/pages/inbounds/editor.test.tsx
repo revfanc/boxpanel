@@ -154,10 +154,10 @@ it('moves an inbound without sending its old Short IDs', async () => {
   })
 })
 
-it('stores an outbound ID and the matched traffic scope', async () => {
+it('stores the proxy target and the matched traffic scope', async () => {
   const ex=t.exitServers
   const fetch=mockAPI({
-    '/outbounds':()=>Response.json([{id:31,name:'media',kind:'https',via_id:0,exit_id:0}]),
+    '/exit-targets?server_id=1':()=>Response.json({direct:'direct',servers:[],proxies:[{target:'p:31',name:'media'}]}),
     'PUT /inbounds/1':()=>Response.json(inbound),
   })
   const {user}=mountPage(<EditInboundPage/>, '/inbounds/1','/inbounds/:id')
@@ -166,7 +166,10 @@ it('stores an outbound ID and the matched traffic scope', async () => {
   await user.click(screen.getByRole('combobox',{name:ex.mode}))
   await user.click(await screen.findByRole('option',{name:ex.onlyMatching}))
   await user.type(screen.getByRole('textbox',{name:ex.domains}),'api.example.org')
-  await user.click(screen.getByRole('button',{name:t.common.save}))
+  await user.click(screen.getByRole('combobox', { name: ex.failure }))
+  await user.click(await screen.findByRole('option', { name: ex.failures.direct }))
+  expect(screen.getByText(ex.fallbackHint)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: t.common.save }))
   await waitFor(()=>expect(JSON.parse(String(fetch.mock.calls.find(([,init])=>init?.method==='PUT')?.[1]?.body)).route_policy)
-    .toEqual({default:0,rules:[{outbound:31,match:{presets:['ai','streaming'],domains:['api.example.org'],domain_suffixes:[]}}]}))
+    .toEqual({default:'direct',failure:'direct',rules:[{target:'p:31',match:{presets:['ai','streaming'],domains:['api.example.org'],domain_suffixes:[]}}]}))
 })

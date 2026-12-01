@@ -2,7 +2,7 @@ import type { RouteObject } from 'react-router'
 import App from '@/App'
 import { SessionGuard } from '@/components/SessionGuard'
 import { NotFoundPage, RouteErrorPage } from '@/pages/not-found'
-import { AppLayout, LoginPage, DashboardPage, LogsPage, SettingsPage, OutboundsPage, ServersPage, ServerDetailPage, InboundsPage, NewInboundPage, EditInboundPage, UsersPage, UserDetailPage, RulesPage, SetupPage } from '@/pages/lazy'
+import { AppLayout, LoginPage, DashboardPage, LogsPage, SettingsPage, ProxiesPage, ServersPage, ServerDetailPage, InboundsPage, NewInboundPage, EditInboundPage, UsersPage, UserDetailPage, RulesPage, SetupPage } from '@/pages/lazy'
 
 export const routes: RouteObject[] = [{
   Component: App,
@@ -16,7 +16,7 @@ export const routes: RouteObject[] = [{
       { index: true, Component: DashboardPage },
       { path: 'servers', Component: ServersPage },
       { path: 'servers/:id', Component: ServerDetailPage },
-      { path: 'outbounds', Component: OutboundsPage },
+      { path: 'proxies', Component: ProxiesPage },
       { path: 'inbounds', Component: InboundsPage },
       { path: 'inbounds/new', Component: NewInboundPage },
       { path: 'inbounds/:id', Component: EditInboundPage },

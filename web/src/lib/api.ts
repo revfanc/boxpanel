@@ -46,12 +46,10 @@ function errorBody(value: unknown): APIErrorBody | undefined {
   if (!('code' in error) || typeof error.code !== 'string' ||
       !('message' in error) || typeof error.message !== 'string') return
   let hint = 'hint' in error && typeof error.hint === 'string' && error.hint ? error.hint : zhCN.errors.retryHint
-  if (error.code === 'outbound_in_use') {
-    for (const key of ['inbounds', 'outbounds'] as const) {
-      const ids = Reflect.get(error, key)
-      if (Array.isArray(ids) && ids.length && ids.every(id => Number.isSafeInteger(id) && id > 0)) {
-        hint += ' ' + zhCN.exitServers.references[key] + ' ' + ids.map(id => '#' + id).join('、')
-      }
+  if (error.code === 'proxy_in_use' && 'inbounds' in error) {
+    const ids = error.inbounds
+    if (Array.isArray(ids) && ids.length && ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+      hint += ' ' + zhCN.exitServers.references.inbounds + ' ' + ids.map(id => '#' + id).join('、')
     }
   }
   return {

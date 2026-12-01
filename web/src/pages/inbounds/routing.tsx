@@ -7,9 +7,9 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { zhCN as t } from '@/i18n/zh-CN'
-import { outboundsQuery } from '@/lib/resources'
-import { OutboundEditor } from '@/pages/outbounds'
-import type { DestinationMatch, InboundRoutePolicy } from '@/types/api'
+import { exitTargetsQuery } from '@/lib/resources'
+import { ProxyEditor } from '@/pages/proxies'
+import type { DestinationMatch, InboundRoutePolicy, ExitTarget, TargetChoice, ExitFailure } from '@/types/api'
 
 const ex = t.exitServers
 const initialMatch = (): DestinationMatch => ({ presets: ['ai', 'streaming'], domains: [], domain_suffixes: [] })
@@ -40,26 +40,30 @@ interface RoutingProps {
 }
 
 export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
-  const query = useQuery(outboundsQuery)
+  const query = useQuery(exitTargetsQuery(serverID))
   const [advanced, setAdvanced] = useState(false)
   const [creating, setCreating] = useState(false)
   const id = useId()
-  const definitions = query.data ?? []
-  const options = [{ value: '0', label: ex.directTarget }, ...definitions.map(d => ({
-    value: String(d.id), label: d.name,
-    disabled: !!serverID && (d.exit_id === serverID || definitions.some(v => v.id === d.via_id && v.exit_id === serverID)),
-  }))]
-  function choices(selected: number) {
-    return options.some(o => o.value === String(selected)) ? options :
-      [...options, { value: String(selected), label: ex.missing(selected), disabled: true }]
+  const group = (items: TargetChoice[], name: string) => items.map(item => ({
+    value: item.target, label: item.name + (item.reason ? ' · ' + ex.reasons[item.reason] : item.status ? ' · ' + ex.states[item.status] : ''),
+    group: name, disabled: !!item.reason,
+  }))
+  const options = [{ value: 'direct', label: ex.directTarget }, ...group(query.data?.servers ?? [], ex.servers),
+    ...group(query.data?.proxies ?? [], ex.title)]
+  function choices(selected: ExitTarget) {
+    return options.some(o => o.value === selected) ? options :
+      [...options, { value: selected, label: ex.missing(selected), disabled: true }]
   }
-  const singleRule = value.default === 0 && value.rules.length === 1 ? value.rules[0] : undefined
+  const selectedTargets = new Set([value.default, ...value.rules.map(r => r.target)])
+  const unavailable = [...(query.data?.servers ?? []), ...(query.data?.proxies ?? [])]
+    .filter(item => selectedTargets.has(item.target) && item.reason)
+  const singleRule = value.default === 'direct' && value.rules.length === 1 ? value.rules[0] : undefined
   const simple = value.rules.length === 0 || !!singleRule
-  const selected = singleRule?.outbound ?? value.default
-  function select(target: number) {
-    onChange(singleRule && target !== 0
-      ? { default: 0, rules: [{ ...singleRule, outbound: target }] }
-      : { default: target, rules: [] })
+  const selected = singleRule?.target ?? value.default
+  function select(target: ExitTarget) {
+    onChange(singleRule && target !== 'direct'
+      ? { ...value, default: 'direct', rules: [{ ...singleRule, target }] }
+      : { ...value, default: target, rules: [] })
   }
   function moveUp(index: number) {
     const rules = value.rules.slice()
@@ -69,37 +73,43 @@ export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
   return <fieldset className="space-y-4 rounded-lg border p-4">
     <legend>{ex.routing}</legend>
     {query.isError && <ErrorNotice error={query.error} retry={() => { void query.refetch() }} />}
+    {unavailable.map(item => <p key={item.target} className="text-sm">{item.name} · {item.via_unavailable ? ex.viaInvalid + ' · ' + ex.reasons[item.reason!] : ex.reasons[item.reason!]}</p>)}
     {simple && !advanced && <>
       <Label htmlFor={id}>{ex.target}</Label>
       <ChoiceSelect id={id} value={String(selected)} options={[...choices(selected), { value: 'new', label: ex.add }]}
-        onChange={v => v === 'new' ? setCreating(true) : select(Number(v))} />
-      {selected > 0 && <>
+        onChange={v => v === 'new' ? setCreating(true) : select(v as ExitTarget)} />
+      {selected !== 'direct' && <>
         <Label htmlFor={id + 'scope'}>{ex.mode}</Label>
         <ChoiceSelect id={id + 'scope'} value={singleRule ? 'matched' : 'all'}
           options={[{ value: 'all', label: ex.all }, { value: 'matched', label: ex.onlyMatching }]}
-          onChange={v => onChange(v === 'all' ? { default: selected, rules: [] }
-            : { default: 0, rules: [{ match: initialMatch(), outbound: selected }] })} />
+          onChange={v => onChange(v === 'all' ? { ...value, default: selected, rules: [] }
+            : { ...value, default: 'direct', rules: [{ match: initialMatch(), target: selected }] })} />
       </>}
       {singleRule && <MatchFields value={singleRule.match}
-        change={match => onChange({ default: 0, rules: [{ match, outbound: selected }] })} />}
+        change={match => onChange({ ...value, default: 'direct', rules: [{ match, target: selected }] })} />}
     </>}
-    {creating && <OutboundEditor definitions={definitions} serverID={serverID}
-      done={n => { select(n); setCreating(false) }} cancel={() => setCreating(false)} />}
+    {creating && <ProxyEditor serverID={serverID}
+      done={n => { select(`p:${n}`); setCreating(false) }} cancel={() => setCreating(false)} />}
+    <Label htmlFor={id + 'failure'}>{ex.failure}</Label>
+    <ChoiceSelect id={id + 'failure'} value={value.failure}
+      options={(['block', 'direct'] as const).map(f => ({ value: f, label: ex.failures[f] }))}
+      onChange={v => onChange({ ...value, failure: v as ExitFailure })} />
+    {value.failure === 'direct' && <p className="text-sm">{ex.fallbackHint}</p>}
     <details className="space-y-3" open={advanced} onToggle={e => setAdvanced(e.currentTarget.open)}>
       <summary className="cursor-pointer">{ex.advanced}</summary>
       {advanced && <>
         <p className="text-sm text-muted-foreground">{ex.routeHint}</p>
         <Label htmlFor={id + 'default'}>{ex.unmatched}</Label>
         <ChoiceSelect id={id + 'default'} value={String(value.default)} options={choices(value.default)}
-          onChange={v => onChange({ ...value, default: Number(v) })} />
+          onChange={v => onChange({ ...value, default: v as ExitTarget })} />
         {value.rules.map((rule, index) => {
           function replace(next: typeof rule) {
             onChange({ ...value, rules: value.rules.map((r, i) => i === index ? next : r) })
           }
           return <fieldset key={index} className="space-y-3 rounded-md border p-3">
             <legend>{ex.ruleNumber(index + 1)}</legend>
-            <ChoiceSelect aria-label={ex.ruleTarget} value={String(rule.outbound)} options={choices(rule.outbound)}
-              onChange={v => replace({ ...rule, outbound: Number(v) })} />
+            <ChoiceSelect aria-label={ex.ruleTarget} value={String(rule.target)} options={choices(rule.target)}
+              onChange={v => replace({ ...rule, target: v as ExitTarget })} />
             <MatchFields value={rule.match} change={match => replace({ ...rule, match })} />
             <Button type="button" variant="outline" disabled={index === 0} onClick={() => moveUp(index)}>{ex.moveUp}</Button>
             <Button type="button" variant="outline"
@@ -107,7 +117,7 @@ export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
           </fieldset>
         })}
         <Button type="button" variant="outline" disabled={value.rules.length >= 32}
-          onClick={() => onChange({ ...value, rules: [...value.rules, { outbound: 0, match: initialMatch() }] })}>{ex.addRule}</Button>
+          onClick={() => onChange({ ...value, rules: [...value.rules, { target: 'direct', match: initialMatch() }] })}>{ex.addRule}</Button>
       </>}
     </details>
   </fieldset>
