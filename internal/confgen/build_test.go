@@ -91,18 +91,18 @@ func TestServerGolden(t *testing.T) {
 		}},
 		{"unavailable_targets", func(s *Snapshot, o *Options) {
 			s.Exit.Targets = []exitlink.Instance{{Revision: exitlink.Revision{Target: "s:5", Version: 3}, Kind: "server", Unavailable: true},
-				{Revision: exitlink.Revision{Target: "p:5", Version: 9}, Kind: "https", Unavailable: true}}
+				{Revision: exitlink.Revision{Target: "p:5", Version: 9}, Kind: "https", External: &exitlink.ProxyEndpoint{Type: "https", Host: "proxy.example.org", Port: 443}}}
 			rules := []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"media.example.org"}}, Target: "p:5"}}
 			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: {Default: "s:5", Rules: rules, Failure: exitlink.Block}, 2: {Default: "s:5", Rules: rules, Failure: exitlink.Fallback}}
 			o.RouteMeters = map[MeterKey]int64{}
 			for i, k := range MeterKeys(*s, o.Now.Unix()) {
-				if k.InboundID != 2 || !strings.HasPrefix(k.Target, "fallback/") {
+				if k.Target != "p:5" && !(k.InboundID == 2 && k.Target == "fallback/s:5") {
 					t.Fatalf("unexpected unavailable target meter %+v", k)
 				}
 				o.RouteMeters[k] = int64(i + 1)
 			}
-			if len(o.RouteMeters) != 4 {
-				t.Fatal("missing per-inbound fallback meters")
+			if len(o.RouteMeters) != 6 {
+				t.Fatal("missing unaffected proxy or fallback meters")
 			}
 		}},
 		{"bt_off", func(s *Snapshot, _ *Options) { s.BlockBittorrent = false }},
@@ -113,7 +113,7 @@ func TestServerGolden(t *testing.T) {
 		}},
 		{"no_inbounds", func(s *Snapshot, _ *Options) { s.Inbounds = nil }},
 	}
-	for _, name := range []string{"managed_route", "ordered_routes", "chained_socks5", "external_http", "external_https", "chained_fallback", "chained_blocked", "route_meters"} {
+	for _, name := range []string{"managed_route", "ordered_routes", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "route_meters"} {
 		cases = append(cases, goldenCase{name, func(s *Snapshot, o *Options) {
 			s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
 			hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:32", Version: 1}, Kind: "server", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32))}
@@ -127,20 +127,17 @@ func TestServerGolden(t *testing.T) {
 				p = exitlink.RoutePolicy{Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.example.org"}}, Target: exitlink.Direct}, {Match: exitlink.Rules{Presets: []string{"ai"}}, Target: hop.Target}}}
 			default:
 				kind := "socks5"
-				via := hop.Target
-				if name == "external_http" || name == "external_https" {
+				if strings.HasPrefix(name, "external_") {
 					kind = strings.TrimPrefix(name, "external_")
-					via = ""
-					s.Exit.Targets = nil
 				}
-				ext := exitlink.Instance{Revision: exitlink.Revision{Target: "p:71", Version: 3}, Kind: kind, External: &exitlink.ProxyEndpoint{Type: kind, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}, Via: via}
-				if name == "chained_fallback" {
+				ext := exitlink.Instance{Revision: exitlink.Revision{Target: "p:71", Version: 3}, Kind: kind, External: &exitlink.ProxyEndpoint{Type: kind, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}}
+				if name == "probe_down_direct" {
 					p.Failure = "direct"
 				}
-				if name == "chained_fallback" || name == "chained_blocked" {
-					s.Probes = map[exitlink.Target]exitlink.Probe{hop.Target: {Target: hop.Target, Version: 1, PolicyDown: true}}
+				if name == "probe_down_direct" || name == "probe_down_block" {
+					s.Probes = map[exitlink.Target]exitlink.Probe{ext.Target: {Target: ext.Target, Version: ext.Version, PolicyDown: true}}
 				}
-				s.Exit.Targets = append(s.Exit.Targets, ext)
+				s.Exit.Targets = []exitlink.Instance{ext}
 				p.Default = ext.Target
 			}
 			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: p}
@@ -194,26 +191,18 @@ func compareGolden(t *testing.T, name string, actual []byte) {
 	}
 }
 
-func TestDraftProbeGolden(t *testing.T) {
-	hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:5", Version: 1}, Kind: "server", Address: "8.8.8.8", Port: 20005, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))}
-	proxy := exitlink.ProxyEndpoint{Type: "https", Host: "proxy.example.org", Port: 443, Username: "fixture", Password: "fixture-password"}
-	for _, test := range []struct {
-		name  string
-		proxy *exitlink.ProxyEndpoint
-	}{{"probe_managed", nil}, {"probe_chained_https", &proxy}} {
-		t.Run(test.name, func(t *testing.T) {
-			raw, err := ProbeConfig(test.proxy, hop)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var formatted bytes.Buffer
-			if err := json.Indent(&formatted, raw, "", "  "); err != nil {
-				t.Fatal(err)
-			}
-			formatted.WriteByte('\n')
-			compareGolden(t, test.name, formatted.Bytes())
-		})
+func TestServerIPProbeGolden(t *testing.T) {
+	target := exitlink.Instance{Revision: exitlink.Revision{Target: "s:5", Version: 1}, Kind: "server", Address: "8.8.8.8", Port: 20005, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))}
+	raw, err := ProbeConfig(target)
+	if err != nil {
+		t.Fatal(err)
 	}
+	var formatted bytes.Buffer
+	if err := json.Indent(&formatted, raw, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	formatted.WriteByte('\n')
+	compareGolden(t, "probe_managed", formatted.Bytes())
 }
 
 func TestFilteringAndServerFields(t *testing.T) {

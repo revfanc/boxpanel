@@ -24,7 +24,7 @@ export function serverID(value: string | null | undefined) {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
 
-export function serverPath(id: number, tab?: 'exit' | 'inbounds' | 'traffic' | 'alerts' | 'logs') {
+export function serverPath(id: number, tab?: 'inbounds' | 'traffic' | 'alerts' | 'logs') {
   return `/servers/${id}${tab ? `?tab=${tab}` : ''}` as const
 }
 

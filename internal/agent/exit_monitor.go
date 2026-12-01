@@ -16,7 +16,6 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
-	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/firewall"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
@@ -76,10 +75,6 @@ func (m *ExitMonitor) tick(ctx context.Context) {
 		}
 	}
 	if m.ManageAddresses {
-		if err := m.expireTests(ctx); err != nil && m.Logger != nil {
-			m.Logger.Warn("临时测试链路清理失败，将在下一轮重试。")
-		}
-
 		if err := m.ReconcilePublicIPs(ctx); err != nil && ctx.Err() == nil && m.Logger != nil {
 			m.Logger.Warn("公网 IP 变更尚未生效，请检查 sing-box 和防火墙。系统将在下一轮重试。")
 		}
@@ -123,13 +118,13 @@ func (m ExitMonitor) checkLink(ctx context.Context) error {
 		if out.Unavailable {
 			continue
 		}
-		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out, config.Instance(out.Via)) })
+		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out) })
 	}
 	wg.Wait()
 	return errors.Join(results...)
 }
 
-func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Instance, via *exitlink.Instance) error {
+func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Instance) error {
 	revision := out.Revision
 	readProbe := func(q db.SettingsDB) (exitlink.Probe, error) {
 		return db.ReadProbe(ctx, q, out.Target)
@@ -150,10 +145,7 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 	result := before.WithResult(revision, now, success)
 	if success && m.probe == nil && (result.IPCheckedAt == 0 || now.Unix()-result.IPCheckedAt >= 300) {
 		result.IPCheckedAt = now.Unix()
-		if out.Kind == "server" {
-			via = &out
-		}
-		if ip, err := TestOutbound(ctx, m.SingboxBinary, out.External, via); err == nil {
+		if ip, err := probeOutboundIP(ctx, m.SingboxBinary, out); err == nil {
 			result.ExitIP = ip.String()
 		}
 	}
@@ -310,15 +302,6 @@ func (m ExitMonitor) update(ctx context.Context, update singbox.Mutation) error 
 		return fmt.Errorf("commit exit monitor transaction: %w", err)
 	}
 	return nil
-}
-
-func (m ExitMonitor) expireTests(ctx context.Context) error {
-	var expired bool
-	if err := m.Reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM proxy_tests WHERE expires_at<=?)", m.currentTime().Unix()).Scan(&expired); err != nil || !expired {
-		return err
-	}
-	_, err := exitservice.Change(ctx, m.Writer, func(ctx context.Context, tx *sql.Tx) error { return exitservice.ExpireTests(ctx, tx, m.currentTime()) }, m.Manager)
-	return err
 }
 
 func forwardDelta(checkpoint db.ExitCheckpoint, boot string, raw exitlink.Totals) (exitlink.Totals, exitlink.Totals) {

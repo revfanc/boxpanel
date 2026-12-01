@@ -33,26 +33,27 @@ func TestExitLoopback(t *testing.T) {
 	// Both target listeners use IPv4. Give each resolver a different
 	// answer for the same name so only the expected resolver can reach it.
 	entryHosts := object{
-		"video.netflix.com": "::1", "disneyplus.com": "::1", "chatgpt.com": "::1", "claude.ai": "::1", "ai.via-exit.test": "::1", "all.test": "::1",
-		"direct.test": "127.0.0.1", "xyvia-exit.test": "127.0.0.1", "fallback.via-exit.test": "127.0.0.1",
+		"proxy.test":        "127.0.0.1",
+		"video.netflix.com": "::1", "disneyplus.com": "::1", "chatgpt.com": "::1", "claude.ai": "::1", "ai.exit-path.test": "::1", "all.test": "::1",
+		"direct.test": "127.0.0.1", "xyexit-path.test": "127.0.0.1", "fallback.exit-path.test": "127.0.0.1",
 	}
 	exitHosts := object{
-		"video.netflix.com": "127.0.0.1", "disneyplus.com": "127.0.0.1", "chatgpt.com": "127.0.0.1", "claude.ai": "127.0.0.1", "ai.via-exit.test": "127.0.0.1", "all.test": "127.0.0.1",
-		"direct.test": "::1", "xyvia-exit.test": "::1", "fallback.via-exit.test": "::1",
+		"video.netflix.com": "127.0.0.1", "disneyplus.com": "127.0.0.1", "chatgpt.com": "127.0.0.1", "claude.ai": "127.0.0.1", "ai.exit-path.test": "127.0.0.1", "all.test": "127.0.0.1",
+		"direct.test": "::1", "xyexit-path.test": "::1", "fallback.exit-path.test": "::1",
 	}
 	for _, tc := range []struct {
 		name, failure       string
 		down                bool
 		reachable, rejected []string
 	}{
-		{name: "inbound", failure: exitlink.Block, reachable: []string{"all.test", "fallback.via-exit.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
+		{name: "inbound", failure: exitlink.Block, reachable: []string{"all.test", "fallback.exit-path.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "split", failure: exitlink.Block,
-			reachable: []string{"chatgpt.com", "claude.ai", "ai.via-exit.test", "direct.test", "xyvia-exit.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
-		{name: "chain", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
+			reachable: []string{"chatgpt.com", "claude.ai", "ai.exit-path.test", "direct.test", "xyexit-path.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
+		{name: "socks5", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "all", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
-		{name: "fallback", failure: exitlink.Fallback, down: true, reachable: []string{"fallback.via-exit.test"}},
+		{name: "fallback", failure: exitlink.Fallback, down: true, reachable: []string{"fallback.exit-path.test"}},
 		{name: "block", failure: exitlink.Block, down: true, reachable: []string{"direct.test"},
-			rejected: []string{"chatgpt.com", "fallback.via-exit.test"}},
+			rejected: []string{"chatgpt.com", "fallback.exit-path.test"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, handshakeServer(t))
@@ -65,12 +66,16 @@ func TestExitLoopback(t *testing.T) {
 			secrets := append(f.secrets, password)
 			key := exitlink.Revision{Target: "s:5", Version: 1}
 			hop := exitlink.Instance{Kind: "server", Revision: key, Address: "127.0.0.1", Port: internal.port(), Password: password}
+			if tc.name == "socks5" {
+				key.Target = "p:2"
+				hop = exitlink.Instance{Kind: "socks5", Revision: key, External: &exitlink.ProxyEndpoint{Type: "socks5", Host: "proxy.test", Port: internal.port(), Username: "fixture", Password: password}}
+			}
 			policy := exitlink.RoutePolicy{Default: key.Target, Failure: tc.failure}
 			if tc.name == "split" || tc.name == "block" {
-				policy = exitlink.RoutePolicy{Default: exitlink.Direct, Failure: tc.failure, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"via-exit.test"}}, Target: key.Target}}}
+				policy = exitlink.RoutePolicy{Default: exitlink.Direct, Failure: tc.failure, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"exit-path.test"}}, Target: key.Target}}}
 			}
 			if tc.name == "inbound" {
-				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"via-exit.test"}}, Target: exitlink.Direct}}
+				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"exit-path.test"}}, Target: exitlink.Direct}}
 			}
 			f.snapshot.Exit = exitlink.Configuration{Targets: []exitlink.Instance{hop}, Routes: map[int64]exitlink.RoutePolicy{2: policy}}
 			if tc.down {
@@ -89,18 +94,6 @@ func TestExitLoopback(t *testing.T) {
 			ai.Prefixes = []string{"203.0.113.42/32"}
 			streaming.Prefixes = []string{"203.0.113.43/32"}
 			f.snapshot.PresetRules = map[string]exitlink.DestinationRules{"ai": ai, "streaming": streaming}
-			var proxyPort int
-			if tc.name == "chain" {
-				// Only the managed hop can resolve the SOCKS proxy, and only the proxy
-				// can resolve the final target. Both DNS decisions are observable.
-				tcp, udp := reserveDualPort(t)
-				proxyPort = tcp.port()
-				upstream := object{"dns": hostsDNS(object{"all.test": "127.0.0.1"}), "inbounds": []object{{"type": "socks", "listen": "127.0.0.1", "listen_port": proxyPort, "users": []object{{"username": "fixture", "password": "chain-test"}}}}, "outbounds": []object{{"type": "direct", "tag": "direct"}}, "route": object{"default_domain_resolver": "dns-local", "rules": []object{{"action": "resolve", "server": "dns-local"}, {"type": "logical", "mode": "and", "rules": []object{{"ip_is_private": true}, {"port": port, "invert": true}}, "action": "reject"}}}}
-				core := startCore(t, binary, "upstream", upstream, func() { tcp.release(); udp.Close() }, secrets)
-				core.waitTCP(t, tcp.address())
-				f.snapshot.Exit.Targets = append(f.snapshot.Exit.Targets, exitlink.Instance{Revision: exitlink.Revision{Target: "p:2", Version: 1}, Kind: "socks5", Via: key.Target, External: &exitlink.ProxyEndpoint{Type: "socks5", Host: "proxy.test", Port: proxyPort, Username: "fixture", Password: "chain-test"}})
-				f.snapshot.Exit.Routes[2] = exitlink.RoutePolicy{Default: "p:2", Failure: exitlink.Block}
-			}
 			entryJSON, err := confgen.Build(f.snapshot, f.options)
 			if err != nil {
 				t.Fatal(err)
@@ -113,13 +106,12 @@ func TestExitLoopback(t *testing.T) {
 			}
 			entry := exitLoopbackServer(t, entryJSON, entryHosts, port)
 			exit := exitLoopbackServer(t, exitJSON, exitHosts, port)
-			exitRoute := exit["route"].(object)
-			if tc.name == "chain" {
-				exit["dns"] = hostsDNS(object{"proxy.test": "127.0.0.1", "all.test": "::1"})
-				// SOCKS5 negotiates its UDP relay port at runtime. This test-only
-				// exit may reach the loopback upstream and no non-loopback host.
-				exitRoute["rules"] = append([]any{object{"ip_cidr": "127.0.0.1/32", "action": "route", "outbound": "direct"}, object{"domain": "proxy.test", "action": "route", "outbound": "direct"}}, exitRoute["rules"].([]any)...)
+			if tc.name == "socks5" {
+				// The external provider uses the exit-side resolver and target ACL.
+				// Only its local SOCKS service is on this path.
+				exit["inbounds"] = []object{{"type": "socks", "tag": exitlink.InboundPrefix + "1", "listen": "127.0.0.1", "listen_port": internal.port(), "users": []object{{"username": "fixture", "password": password}}}}
 			}
+			exitRoute := exit["route"].(object)
 			exitRoute["rules"] = append([]any{object{"ip_cidr": "203.0.113.0/24", "port": port, "action": "route", "outbound": "direct", "override_address": "127.0.0.1"},
 				object{"ip_cidr": "203.0.113.0/24", "action": "reject"}}, exitRoute["rules"].([]any)...)
 			// A missed IP match on the entry must fail locally, never dial the WAN.
@@ -142,7 +134,9 @@ func TestExitLoopback(t *testing.T) {
 
 			exitCore := startCore(t, binary, "exit", exit, func() { internal.release(); _ = udp.Close(); exitControl.release() }, secrets)
 			exitCore.waitTCP(t, internal.address())
-			exitCore.waitUDP(t, internal.address())
+			if tc.name != "socks5" {
+				exitCore.waitUDP(t, internal.address())
+			}
 			entryCore := startCore(t, binary, "entry", entry, f.releaseServerPorts, secrets)
 			entryCore.waitTCP(t, f.controlAddress)
 			entryCore.waitUDP(t, f.hysteriaAddress)

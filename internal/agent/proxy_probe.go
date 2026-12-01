@@ -82,16 +82,12 @@ func dialPublicProxy(ctx context.Context, network, address string) (net.Conn, er
 	return nil, ErrProxyTest
 }
 
-// TestOutbound uses the same detour as user traffic. Credentials travel on
-// stdin, outside process arguments and diagnostic output.
-func TestOutbound(ctx context.Context, binary string, p *exitlink.ProxyEndpoint, via *exitlink.Instance) (netip.Addr, error) {
-	if via == nil {
-		if p == nil {
-			return netip.Addr{}, ErrProxyTest
-		}
-		return TestProxy(ctx, *p)
+// Read the public IP from the entry using the target's live dial parameters.
+func probeOutboundIP(ctx context.Context, binary string, target exitlink.Instance) (netip.Addr, error) {
+	if target.External != nil {
+		return TestProxy(ctx, *target.External)
 	}
-	raw, err := confgen.ProbeConfig(p, *via)
+	raw, err := confgen.ProbeConfig(target)
 	if err != nil {
 		return netip.Addr{}, ErrProxyTest
 	}

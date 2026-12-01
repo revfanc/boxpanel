@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"io/fs"
@@ -303,134 +302,33 @@ func migrateToVersion(t *testing.T, conn *sql.DB, version int) {
 	}
 }
 
-func TestExternalExitMigrationPreservesExistingLinks(t *testing.T) {
-	conn := legacyServersDB(t)
-	migrateToVersion(t, conn, 16)
-	mustExec(t, conn, `INSERT INTO servers(id,name,public_host) VALUES(2,'edge','edge.example.org'),(3,'other','other.example.org');
-        INSERT INTO exit_links(id,entry_id,exit_id,revision,port,password,mode,failure,rules,checked_at,available,policy_down,incident_at)
-        VALUES(17,1,2,4,20301,printf('%044d',1),'split','direct','{"presets":["ai"]}',123,0,1,117),
-        (42,3,2,1,20302,printf('%044d',2),'all','block','{}',0,NULL,0,0);
-        DELETE FROM exit_links WHERE id=42;`)
-	migrateToVersion(t, conn, 17)
-	var preserved bool
-	if err := conn.QueryRow(`SELECT id=17 AND exit_id=2 AND revision=4 AND port=20301 AND password=printf('%044d',1)
-        AND mode='split' AND failure='direct' AND rules='{"presets":["ai"]}' AND checked_at=123 AND available=0
-        AND policy_down=1 AND incident_at=117 AND external_proxy IS NULL FROM exit_links WHERE entry_id=1`).Scan(&preserved); err != nil || !preserved {
-		t.Fatal("migration changed a managed link or its health history", err)
-	}
-	mustExec(t, conn, `INSERT INTO exit_links(entry_id,external_proxy,port,password,mode,failure,rules)
-        VALUES(3,'{"type":"http","host":"proxy.example.org","port":443}',443,'','all','block','{}')`)
-	var id int64
-	if err := conn.QueryRow("SELECT id FROM exit_links WHERE entry_id=3").Scan(&id); err != nil || id <= 42 {
-		t.Fatal("migration reused a retired link identity", err)
-	}
-}
-
-func TestInboundRoutingMigratesExistingLink(t *testing.T) {
-	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "v17.db")+"?_pragma=foreign_keys(1)")
+func TestOpenRejectsV090Database(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	conn, err := Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	names, err := fs.Glob(migrations, "migrations/*.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := fstest.MapFS{}
-	for _, name := range names[:17] {
-		data, err := migrations.ReadFile(name)
-		if err != nil {
+	// Reproduce the distinguishing v0.9.0 proxy schema at migration 23.
+	mustExec(t, conn, `ALTER TABLE proxies ADD COLUMN via_server_id INTEGER REFERENCES servers(id);
+	 INSERT INTO proxies(name,proxy) VALUES('keep','{"type":"http","host":"proxy.example","port":8080}')`)
+	conn.Close()
+	for range 2 {
+		reopened, err := Open(t.Context(), path)
+		if err == nil {
+			reopened.Close()
+			t.Fatal("opened incompatible database")
+		}
+		if !strings.Contains(err.Error(), "此数据库来自 v0.9.0，出口结构已变更，请备份后重装") {
 			t.Fatal(err)
 		}
-		legacy[name] = &fstest.MapFile{Data: data}
 	}
-	if err := migrate(t.Context(), conn, legacy); err != nil {
+	reader, err := OpenReader(t.Context(), path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, conn, `INSERT INTO exit_links(id,entry_id,revision,port,password,external_proxy,mode,failure,rules,checked_at,available,incident_at)
-      VALUES(17,1,4,443,'','{"host":"example.org"}','all','block','{}',53,0,21);
-      UPDATE sqlite_sequence SET seq=42 WHERE name='exit_links';
-      INSERT INTO inbounds(tag,protocol,port,options,created_at,updated_at) VALUES('in','vless_reality',443,'{}',1,1);`)
-	migrateToVersion(t, conn, 18)
-	var ok bool
-	if err := conn.QueryRow(`SELECT name='' AND revision=4 AND checked_at=53 AND incident_at=21 AND available=0 AND json_extract(external_proxy,'$.host')='example.org'
-      AND (SELECT route_policy IS NULL FROM inbounds) AND (SELECT seq=42 FROM sqlite_sequence WHERE name='exit_links') FROM exit_links WHERE id=17`).Scan(&ok); err != nil || !ok {
-		t.Fatal("existing policy, probe or link identity lost", err)
-	}
-}
-
-func TestExitTargetMigration(t *testing.T) {
-	conn := legacyServersDB(t)
-	migrateToVersion(t, conn, 22)
-	mustExec(t, conn, `DELETE FROM inbounds; UPDATE servers SET name='home' WHERE id=1;
- INSERT INTO servers(id,name,public_host) VALUES(2,'edge','edge.example.org'),(3,'relay','relay.example.org');
- INSERT INTO shared_outbounds(name,exit_id,failure) VALUES('relay',3,'block');
- INSERT INTO exit_links(id,entry_id,name,exit_id,port,password,mode,failure,rules,revision,checked_at,available) VALUES
- (10,1,'',3,20003,printf('%044d',1),'split','block','{"presets":["ai"]}',8,88,1),
- (11,1,'relay',3,20004,printf('%044d',2),'all','block','{}',1,0,NULL),
- (12,2,'relay',3,20005,printf('%044d',3),'all','direct','{}',3,0,NULL),
- (13,2,'',1,20006,printf('%044d',4),'all','block','{}',5,0,NULL);
- INSERT INTO inbounds(id,server_id,tag,protocol,port,options,created_at,updated_at,route_policy) VALUES
- (1,1,'home','hysteria2',443,'{}',1,1,NULL),(2,2,'edge','hysteria2',443,'{}',1,1,NULL),
- (3,2,'custom','hysteria2',444,'{}',1,1,'{"default":"default","rules":[{"match":{"domains":["movie.example.org"]},"outbound":"relay"},{"match":{"presets":["ai"]},"outbound":"direct"}]}');
- INSERT INTO route_hours VALUES(1,3600,1,'home','default',12,11,0),(1,3600,1,'home','relay',4,5,0),
- (2,3600,2,'edge','fallback/relay',15,16,0),(2,3600,2,'edge','direct',8,4,0);
- INSERT INTO route_meters(inbound_id,inbound_tag,user_id,target) VALUES(1,'home',1,'default');
- INSERT INTO settings VALUES('exit_probe','{"id":10,"revision":8,"checked_at":88,"available":true}');`)
-	mustExec(t, conn, `UPDATE exit_links SET incident_at=77 WHERE id=12;
- INSERT INTO shared_outbounds(name,external_proxy,failure) VALUES('office','{"type":"http","host":"one.example","port":80}','direct');
- INSERT INTO exit_links(entry_id,name,external_proxy,port,password,mode,failure,rules) VALUES
- (2,'office','{"port":80,"type":"http","host":"two.example"}',80,'','all','direct','{}'),
- (1,'duplicate','{"host":"one.example","port":80,"type":"http"}',80,'','all','block','{}'),
- (3,'','{"type":"https","host":"default.example","port":443}',443,'','all','direct','{}');
- INSERT INTO inbounds(id,server_id,tag,protocol,port,options,created_at,updated_at,route_policy)
- VALUES(4,2,'direct-failure','hysteria2',445,'{}',1,1,'{"default":"office","rules":[]}'),
- (5,3,'old-default','hysteria2',446,'{}',1,1,NULL);`)
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte("server:2:exit_down:77/outbound/12")))
-	if _, err := conn.Exec("INSERT INTO alert_events(event_key,server_id,kind,address,username,used,limit_bytes,threshold,deadline,created_at) VALUES(?,2,'exit_down','','',0,0,0,0,88)", key); err != nil {
-		t.Fatal(err)
-	}
-	if err := Migrate(t.Context(), conn); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		"SELECT incident_at=77 AND target='s:3' FROM alert_events WHERE kind='exit_down'",
-		"SELECT group_concat(name,',' ORDER BY id)='office,office (edge),relay 默认' FROM proxies",
-		"SELECT count(*)=0 FROM sqlite_schema WHERE name='shared_outbounds'",
-		"SELECT count(*)=5 FROM exit_links",
-		"SELECT json_extract(route_policy,'$.failure')='direct' AND json_extract(route_policy,'$.default')='p:3' FROM inbounds WHERE id=5",
-		"SELECT target='s:3' AND revision=8 AND checked_at=88 AND available AND port=20003 AND password=printf('%044d',1) FROM exit_links WHERE id=10",
-		"SELECT json_extract(route_policy,'$.default')='direct' AND json_extract(route_policy,'$.rules[0].target')='s:3' AND json_extract(route_policy,'$.rules[0].match.presets[0]')='ai' FROM inbounds WHERE id=1",
-		"SELECT json_extract(route_policy,'$.default')='s:1' FROM inbounds WHERE id=2",
-		"SELECT json_extract(route_policy,'$.failure')='block' AND json_extract(route_policy,'$.rules[0].target')='s:3' AND json_extract(route_policy,'$.rules[1].target')='direct' FROM inbounds WHERE id=3",
-		"SELECT json_extract(route_policy,'$.failure')='direct' AND json_extract(route_policy,'$.default')='p:2' FROM inbounds WHERE id=4",
-		"SELECT target='s:3' AND up=16 AND down=16 FROM route_hours WHERE server_id=1",
-		"SELECT target='fallback/s:3' FROM route_hours WHERE server_id=2 AND up=15",
-		"SELECT target='s:3' FROM route_meters WHERE inbound_id=1",
-		"SELECT json_extract(sample,'$.target')=target AND json_extract(sample,'$.revision')=8 FROM target_probes",
-	} {
-		var ok bool
-		if err := conn.QueryRow(q).Scan(&ok); err != nil || !ok {
-			t.Fatalf("%s: %v %v", q, ok, err)
-		}
-	}
-}
-
-func TestAgentMigrationRetainsOfflineExitAndPendingTraffic(t *testing.T) {
-	conn := legacyServersDB(t)
-	migrateToVersion(t, conn, 22)
-	mustExec(t, conn, `DELETE FROM inbounds; INSERT OR REPLACE INTO settings VALUES('node_role','"agent"'),('agent_exit','{"outgoing":{"id":45,"revision":3,"mode":"all","failure":"direct","external_proxy":{"type":"https","host":"proxy.example.org","port":443}}}');
- INSERT INTO inbounds(id,tag,protocol,port,options,created_at,updated_at) VALUES(5,'in','hysteria2',443,'{}',1,1);
- INSERT INTO route_hours VALUES(1,3600,5,'in','fallback/default',10,20,1)`)
-	if err := Migrate(t.Context(), conn); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := GetSetting(t.Context(), conn, AgentExit)
-	if err != nil || len(cfg.Targets) != 1 || cfg.Targets[0].External.Host != "proxy.example.org" || cfg.Routes[5].Failure != "direct" || cfg.Routes[5].Default != cfg.Targets[0].Target {
-		t.Fatal("lost offline entry", err)
-	}
-	var target string
-	if err := conn.QueryRow("SELECT target FROM route_hours WHERE pending=1 AND up=10 AND down=20").Scan(&target); err != nil || target != "fallback/"+string(cfg.Targets[0].Target) {
-		t.Fatal(target, err)
+	defer reader.Close()
+	var name string
+	if err := reader.QueryRow("SELECT name FROM proxies").Scan(&name); err != nil || name != "keep" {
+		t.Fatal("original database changed", err)
 	}
 }

@@ -20,15 +20,8 @@ func outcome(s Snapshot, id exitlink.Target, failure string) (string, *exitlink.
 		return "direct", nil
 	}
 	o := s.Exit.Instance(id)
-	if o == nil {
-		if failure == exitlink.Fallback {
-			return "fallback/" + string(id), nil
-		}
-		return "", nil
-	}
 	key := string(id)
-	via := s.Exit.Instance(o.Via)
-	if !o.Unavailable && !s.Probes[id].DownFor(o.Revision) && (o.Via == "" || via != nil && !via.Unavailable && !s.Probes[via.Target].DownFor(via.Revision)) {
+	if o != nil && !o.Unavailable && !s.Probes[id].DownFor(o.Revision) {
 		return key, o
 	}
 	if failure == exitlink.Fallback {
@@ -112,7 +105,7 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 				tag := "bp-meter-" + strconv.FormatInt(id, 10)
 				if !emitted[id] {
 					if out != nil {
-						appendExitOutbound(cfg, s.Exit, *out, tag, mark)
+						cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
 					} else {
 						cfg.Outbounds = append(cfg.Outbounds, outboundConfig{Type: "direct", Tag: tag, RoutingMark: mark})
 					}

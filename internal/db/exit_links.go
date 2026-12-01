@@ -64,7 +64,7 @@ func LocalExitConfig(ctx context.Context, q *sql.Tx, local int64) (exitlink.Conf
 func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Configuration, error) {
 	var config exitlink.Configuration
 	rows, err := q.QueryContext(ctx, `SELECT l.id,l.target,l.revision,l.entry_id,l.port,l.password,
- coalesce(json_extract(p.proxy,'$.type'),'server'),coalesce('s:'||p.via_server_id,''),entry.exit_address,
+ coalesce(json_extract(p.proxy,'$.type'),'server'),entry.exit_address,
  coalesce(s.exit_address,''),p.proxy,(l.unavailable<>'' OR state.reason<>'') FROM exit_links l JOIN exit_instance_state state ON state.id=l.id LEFT JOIN proxies p ON p.id=l.proxy_id
  JOIN servers entry ON entry.id=l.entry_id LEFT JOIN servers s ON s.id=l.exit_id
  WHERE l.entry_id=? OR l.exit_id=? ORDER BY l.target,l.id`, id, id)
@@ -77,7 +77,7 @@ func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Config
 		var link, entry int64
 		var source string
 		var proxy sql.NullString
-		if err := rows.Scan(&link, &out.Target, &out.Version, &entry, &out.Port, &out.Password, &out.Kind, &out.Via, &source, &out.Address, &proxy, &out.Unavailable); err != nil {
+		if err := rows.Scan(&link, &out.Target, &out.Version, &entry, &out.Port, &out.Password, &out.Kind, &source, &out.Address, &proxy, &out.Unavailable); err != nil {
 			return config, err
 		}
 		if entry == id {
@@ -97,22 +97,6 @@ func ServerExitConfig(ctx context.Context, q *sql.Tx, id int64) (exitlink.Config
 		return config, err
 	}
 	rows.Close()
-	tests, err := q.QueryContext(ctx, "SELECT ?+t.id,s.exit_address,t.port,t.password FROM proxy_tests t JOIN servers s ON s.id=t.entry_id WHERE t.exit_id=? ORDER BY t.id", exitlink.TestListenerBase, id)
-	if err != nil {
-		return config, err
-	}
-	defer tests.Close()
-	for tests.Next() {
-		var in exitlink.Inbound
-		if err := tests.Scan(&in.ID, &in.Source, &in.Port, &in.Password); err != nil {
-			return config, err
-		}
-		config.Incoming = append(config.Incoming, in)
-	}
-	if err := tests.Err(); err != nil {
-		return config, err
-	}
-	tests.Close()
 	routes, err := q.QueryContext(ctx, "SELECT id,route_policy FROM inbounds WHERE server_id=? AND route_policy IS NOT NULL ORDER BY id", id)
 	if err != nil {
 		return config, fmt.Errorf("read inbound routing: %w", err)

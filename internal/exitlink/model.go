@@ -15,13 +15,12 @@ import (
 )
 
 const (
-	Method           = "2022-blake3-aes-256-gcm"
-	InboundPrefix    = "bp.exit-in."
-	ForwardTag       = "bp-exit-forward"
-	probeTag         = "bp-exit-probe"
-	TestListenerBase = 1 << 52
-	PortFirst        = 20000
-	PortLast         = 29999
+	Method        = "2022-blake3-aes-256-gcm"
+	InboundPrefix = "bp.exit-in."
+	ForwardTag    = "bp-exit-forward"
+	probeTag      = "bp-exit-probe"
+	PortFirst     = 20000
+	PortLast      = 29999
 
 	Block        = "block"
 	Fallback     = "direct"
@@ -108,9 +107,9 @@ type Inbound struct {
 
 // Proxy is the controller's saved external proxy.
 type Proxy struct {
-	ID, ViaServerID int64
-	Name            string
-	External        *ProxyEndpoint
+	ID       int64
+	Name     string
+	External ProxyEndpoint
 }
 
 type Instance struct {
@@ -120,7 +119,6 @@ type Instance struct {
 	Address     string         `json:"address,omitempty"`
 	Port        int            `json:"port,omitempty"`
 	Password    string         `json:"password,omitempty"`
-	Via         Target         `json:"via,omitempty"`
 	Unavailable bool           `json:"unavailable,omitempty"`
 }
 type Configuration struct {
@@ -145,19 +143,19 @@ func (o Instance) Validate() error {
 		return errors.New("invalid exit target kind")
 	}
 	if o.Unavailable {
-		if o.Address != "" || o.External != nil || o.Port != 0 || o.Password != "" || o.Via != "" {
+		if o.Address != "" || o.External != nil || o.Port != 0 || o.Password != "" {
 			return errors.New("unavailable target contains dial parameters")
 		}
 		return nil
 	}
 	if o.External != nil {
-		if o.Kind != o.External.Type || o.Via != "" && !o.Via.Server() {
+		if o.Kind != o.External.Type || o.Address != "" || o.Password != "" || o.Port != 0 {
 			return errors.New("invalid external outbound")
 		}
 		if err := o.External.Validate(); err != nil {
 			return err
 		}
-	} else if o.Kind != "server" || o.Via != "" {
+	} else if o.Kind != "server" {
 		return errors.New("invalid managed outbound")
 	} else if err := validateEndpoint(o.Address, o.Port, o.Password); err != nil {
 		return err

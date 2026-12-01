@@ -21,13 +21,12 @@ func compileInboundRoutes(cfg *config, s Snapshot, inbounds []Inbound) ([]inboun
 		if err := out.Validate(); err != nil {
 			return nil, err
 		}
-		via := s.Exit.Instance(out.Via)
-		if seen[out.Target] || out.Via != "" && (via == nil || via.Kind != "server") {
-			return nil, fmt.Errorf("invalid outbound dependency")
+		if seen[out.Target] {
+			return nil, fmt.Errorf("duplicate exit target")
 		}
 		seen[out.Target] = true
-		if !out.Unavailable && (via == nil || !via.Unavailable) {
-			appendExitOutbound(cfg, s.Exit, out, out.ProbeTag(), 0)
+		if !out.Unavailable {
+			cfg.Outbounds = append(cfg.Outbounds, exitOutbound(out, out.ProbeTag(), 0))
 		}
 	}
 	presets := make(map[string]bool)
@@ -109,7 +108,7 @@ func inboundDestination(cfg *config, s Snapshot, match exitlink.Rules, loaded ma
 	return routeRule{Type: "logical", Mode: "or", Rules: items}, nil
 }
 
-func addInboundUserRoutes(cfg *config, exits exitlink.Configuration, routes []inboundRoute, user User, mark uint32) {
+func addInboundUserRoutes(cfg *config, routes []inboundRoute, user User, mark uint32) {
 	emitted := map[exitlink.Target]bool{}
 	for _, route := range routes {
 		match := route.match
@@ -117,7 +116,7 @@ func addInboundUserRoutes(cfg *config, exits exitlink.Configuration, routes []in
 		if out := route.outbound; out != nil {
 			tag := "bp-route-" + string(out.Target) + "-u" + strconv.FormatInt(user.ID, 10)
 			if !emitted[out.Target] {
-				appendExitOutbound(cfg, exits, *out, tag, mark)
+				cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
 				emitted[out.Target] = true
 			}
 			match.Action, match.Outbound = "route", tag

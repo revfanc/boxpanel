@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label'
 import { ChoiceSelect } from '@/components/ChoiceSelect'
 import { Page, Empty, Confirm, Notice } from '@/components/ResourceUI'
 import { ErrorNotice, Loading } from '@/components/Feedback'
-import { inboundsQuery, refreshResources, serversQuery } from '@/lib/resources'
+import { exitTargetsQuery, inboundsQuery, refreshResources, serversQuery } from '@/lib/resources'
 import { api } from '@/lib/api'
 import { serverID, serverPath } from '@/lib/navigation'
 import { useOperation } from '@/hooks/use-operation'
@@ -62,6 +62,20 @@ export function ServerInbounds({ server }: { server: Server }) {
   </>
 }
 
+function InboundExits({ node }: { node: Inbound }) {
+  const policy = node.route_policy
+  const targets = [...new Set([policy?.default ?? 'direct', ...(policy?.rules ?? []).map(rule => rule.target)])]
+  const query = useQuery(exitTargetsQuery(targets.some(target => target !== 'direct') ? node.server_id : undefined))
+  const choices = [...(query.data?.servers ?? []), ...(query.data?.proxies ?? [])]
+  return <ul>{targets.map(target => {
+    if (target === 'direct') return <li key={target}>{t.exitServers.directTarget}</li>
+    const choice = choices.find(item => item.target === target)
+    return <li key={target}>{choice?.name ?? target}
+      {choice?.reason ? ' · ' + t.exitServers.reasons[choice.reason] : choice?.status && ' · ' + t.exitServers.states[choice.status]}
+    </li>
+  })}</ul>
+}
+
 function InboundList({ servers, filter, scoped = false }: { servers: Server[]; filter?: number; scoped?: boolean }) {
   const query = useQuery({ ...inboundsQuery, refetchInterval: (query) =>
     query.state.data?.some((inbound) => inbound.key_status === 'pending' && (!filter || inbound.server_id === filter)) ? 5000 : false })
@@ -77,7 +91,7 @@ function InboundList({ servers, filter, scoped = false }: { servers: Server[]; f
     {query.isPending ? <Loading /> : query.isError ? <ErrorNotice error={query.error} retry={() => { void query.refetch() }} /> : visible.length === 0 ? <Empty>{filter ? t.inbounds.serverEmpty : t.inbounds.empty}</Empty> : <div className="min-w-0 overflow-x-auto rounded-xl border">
       <table className="w-full text-left text-sm" aria-label={t.pages.inbounds}>
         <thead className="border-b bg-muted/40 text-muted-foreground"><tr>
-          {[t.inbounds.name, ...(scoped ? [] : [t.inbounds.server]), t.inbounds.protocol, t.inbounds.port, t.servers.tabs.status, t.inbounds.actions].map((label) =>
+          {[t.inbounds.name, ...(scoped ? [] : [t.inbounds.server]), t.inbounds.protocol, t.inbounds.port, t.exitServers.routing, t.servers.tabs.status, t.inbounds.actions].map((label) =>
             <th scope="col" key={label} className="whitespace-nowrap px-4 py-3 font-medium">{label}</th>)}
         </tr></thead>
         <tbody className="divide-y">{visible.map((node) => {
@@ -90,6 +104,7 @@ function InboundList({ servers, filter, scoped = false }: { servers: Server[]; f
             {!scoped && <td>{server ? <Link className="underline-offset-4 hover:underline" to={serverPath(server.id, 'inbounds')}>{server.name}</Link> : t.common.unknown}</td>}
             <td>{node.protocol === 'vless_reality' ? t.inbounds.reality : t.inbounds.hysteria2}</td>
             <td className="whitespace-nowrap tabular-nums">{node.port} / {node.protocol === 'vless_reality' ? 'TCP' : 'UDP'}</td>
+            <td><InboundExits node={node} /></td>
             <td><Badge variant={node.enabled ? 'default' : 'outline'}>{node.enabled ? t.common.enabled : t.common.disabled}</Badge>
               {node.warning && <Notice>{node.warning}</Notice>}
               {node.key_status === 'pending' && <p className="mt-1 text-xs text-muted-foreground">{t.inbounds.pendingKeys}</p>}

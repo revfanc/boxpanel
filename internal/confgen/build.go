@@ -99,7 +99,7 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 				outbound.RoutingMark = mark
 			}
 			cfg.Outbounds = append(cfg.Outbounds, outbound)
-			addInboundUserRoutes(&cfg, snapshot.Exit, routes, user, outbound.RoutingMark)
+			addInboundUserRoutes(&cfg, routes, user, outbound.RoutingMark)
 		}
 	}
 	// Only locally dialed traffic reaches DNS, including incoming exit links

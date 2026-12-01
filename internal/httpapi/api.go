@@ -22,6 +22,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/alerts"
 	"github.com/revfanc/boxpanel/internal/auth"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/host"
 	"github.com/revfanc/boxpanel/internal/migration"
 	"github.com/revfanc/boxpanel/internal/reality"
@@ -32,7 +33,6 @@ import (
 const CookieName = "boxpanel_session"
 
 type Options struct {
-	SingboxBinary string
 	AgentSigner   crypto.Signer
 	handoff       bool
 	MasterUpgrade MasterUpgrade
@@ -50,6 +50,7 @@ type Options struct {
 	DB            *sql.DB
 	ReadDB        *sql.DB // independent read-only WAL pool
 	Applier       Applier
+	ProbeProxy    func(context.Context, exitlink.ProxyEndpoint) (netip.Addr, error)
 	RealityProbe  reality.Probe
 	// RealityLookup resolves Reality targets on save to refuse Cloudflare-hosted
 	// ones. Nil skips the check (tests without network).
@@ -76,6 +77,9 @@ type api struct {
 type adminKey struct{}
 
 func New(service *auth.Service, opts Options) http.Handler {
+	if opts.ProbeProxy == nil {
+		opts.ProbeProxy = agent.TestProxy
+	}
 	if opts.RealityProbe == nil {
 		opts.RealityProbe = reality.NewProbe(reality.ProbeOptions{})
 	}

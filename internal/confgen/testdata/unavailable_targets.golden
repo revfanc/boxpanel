@@ -84,14 +84,63 @@
       "tag": "direct"
     },
     {
-      "routing_mark": 3087007746,
-      "type": "direct",
-      "tag": "bp-meter-2"
+      "tls": {
+        "enabled": true,
+        "server_name": "proxy.example.org"
+      },
+      "type": "http",
+      "tag": "bp-exit-probe-p:5-9",
+      "server": "proxy.example.org",
+      "server_port": 443,
+      "connect_timeout": "4s"
     },
     {
+      "tls": {
+        "enabled": true,
+        "server_name": "proxy.example.org"
+      },
+      "routing_mark": 3087007750,
+      "type": "http",
+      "tag": "bp-meter-6",
+      "server": "proxy.example.org",
+      "server_port": 443,
+      "connect_timeout": "4s"
+    },
+    {
+      "tls": {
+        "enabled": true,
+        "server_name": "proxy.example.org"
+      },
+      "routing_mark": 3087007749,
+      "type": "http",
+      "tag": "bp-meter-5",
+      "server": "proxy.example.org",
+      "server_port": 443,
+      "connect_timeout": "4s"
+    },
+    {
+      "tls": {
+        "enabled": true,
+        "server_name": "proxy.example.org"
+      },
+      "routing_mark": 3087007746,
+      "type": "http",
+      "tag": "bp-meter-2",
+      "server": "proxy.example.org",
+      "server_port": 443,
+      "connect_timeout": "4s"
+    },
+    {
+      "tls": {
+        "enabled": true,
+        "server_name": "proxy.example.org"
+      },
       "routing_mark": 3087007745,
-      "type": "direct",
-      "tag": "bp-meter-1"
+      "type": "http",
+      "tag": "bp-meter-1",
+      "server": "proxy.example.org",
+      "server_port": 443,
+      "connect_timeout": "4s"
     },
     {
       "routing_mark": 3087007748,
@@ -122,7 +171,8 @@
         ]
       },
       {
-        "action": "reject",
+        "outbound": "bp-meter-6",
+        "action": "route",
         "type": "logical",
         "mode": "and",
         "rules": [
@@ -135,6 +185,34 @@
             "domain": [
               "media.example.org"
             ]
+          },
+          {
+            "auth_user": [
+              "alice"
+            ]
+          }
+        ]
+      },
+      {
+        "outbound": "bp-meter-5",
+        "action": "route",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "domain": [
+              "media.example.org"
+            ]
+          },
+          {
+            "auth_user": [
+              "bob"
+            ]
           }
         ]
       },
@@ -147,44 +225,6 @@
             "inbound": [
               "vless-reality-443"
             ]
-          }
-        ]
-      },
-      {
-        "action": "resolve",
-        "server": "dns-local",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "hy2-8443"
-            ]
-          },
-          {
-            "domain": [
-              "media.example.org"
-            ]
-          }
-        ]
-      },
-      {
-        "action": "reject",
-        "type": "logical",
-        "mode": "and",
-        "rules": [
-          {
-            "inbound": [
-              "hy2-8443"
-            ]
-          },
-          {
-            "domain": [
-              "media.example.org"
-            ]
-          },
-          {
-            "ip_is_private": true
           }
         ]
       },

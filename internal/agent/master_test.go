@@ -94,13 +94,13 @@ func TestExitLivenessOnlyUpdatesMonitoring(t *testing.T) {
 	}
 	_, err = conn.Exec(`UPDATE servers SET exit_address='9.9.9.9' WHERE is_local;
  INSERT INTO servers(id,name,public_host,exit_address,agent_public_key,protocol,status,last_seen_at,singbox_active) VALUES
- (2,'relay','relay.test','8.8.8.8','relay-key',7,'online',1000,1),(3,'entry','entry.test','1.1.1.1','entry-key',7,'online',NULL,1);
- INSERT INTO proxies(name,proxy,via_server_id) VALUES('proxy','{"type":"https","host":"proxy.test","port":443}',2);
+ (2,'relay','relay.test','8.8.8.8','relay-key',8,'online',1000,1),(3,'entry','entry.test','1.1.1.1','entry-key',8,'online',NULL,1);
+ INSERT INTO proxies(name,proxy) VALUES('proxy','{"type":"https","host":"proxy.test","port":443}');
  INSERT INTO exit_links(entry_id,exit_id,port,password) VALUES(1,2,20000,?),(3,2,20001,?);
  INSERT INTO exit_links(entry_id,proxy_id) VALUES(3,1);
  INSERT INTO inbounds(server_id,tag,protocol,port,options,created_at,updated_at,route_policy) VALUES
  (1,'local','hysteria2',443,'{}',1,1,'{"default":"s:2","failure":"block"}'),
- (3,'remote','hysteria2',443,'{}',1,1,'{"default":"p:1","failure":"direct"}');
+ (3,'remote','hysteria2',443,'{}',1,1,'{"default":"p:1","rules":[{"target":"s:2","match":{"presets":["ai"]}}],"failure":"direct"}');
  UPDATE exit_links SET checked_at=123,available=1,exit_ip='8.8.8.8';
  INSERT INTO target_probes VALUES('s:2','{"target":"s:2","revision":1,"available":true,"checked_at":123,"failures":1}');`, key, key)
 	if err != nil {
@@ -172,13 +172,13 @@ func TestExitLivenessOnlyUpdatesMonitoring(t *testing.T) {
 	check("online", true, "2/core_down,2/core_recovered,"+contact)
 }
 
-func TestProtocolSevenHoldsOldDesiredState(t *testing.T) {
+func TestExitRequiresProtocolEight(t *testing.T) {
 	ctx := t.Context()
 	conn := monitorDB(t)
 	if err := db.SetSetting(ctx, conn, db.BlockBittorrent, true); err != nil {
 		t.Fatal(err)
 	}
-	_, err := conn.Exec(`INSERT INTO servers(id,name,public_host,status,protocol,agent_public_key,exit_used) VALUES(2,'old','','online',6,'edge-key',1),(3,'plain','','online',2,'plain-key',0);
+	_, err := conn.Exec(`INSERT INTO servers(id,name,public_host,status,protocol,agent_public_key,exit_used) VALUES(2,'old','','online',7,'edge-key',1),(3,'plain','','online',2,'plain-key',0);
  INSERT INTO proxies(name,proxy) VALUES('proxy','{"type":"https","host":"proxy.example.org","port":443}');
  INSERT INTO exit_links(entry_id,proxy_id) VALUES(2,1)`)
 	if err != nil {
@@ -192,7 +192,7 @@ func TestProtocolSevenHoldsOldDesiredState(t *testing.T) {
 	if d, err := master.Desired(ctx, authenticated{3, "plain-key"}); err != nil || d.Exit != nil {
 		t.Fatal("ordinary protocol 2 synchronization failed", err)
 	}
-	if _, err := conn.Exec("UPDATE servers SET protocol=7 WHERE id=2"); err != nil {
+	if _, err := conn.Exec("UPDATE servers SET protocol=8 WHERE id=2"); err != nil {
 		t.Fatal(err)
 	}
 	d, err := master.Desired(ctx, edge)
@@ -201,7 +201,7 @@ func TestProtocolSevenHoldsOldDesiredState(t *testing.T) {
 	}
 }
 
-func TestNumericMeterSourcesMergeRetriedReports(t *testing.T) {
+func TestRouteUsageDeduplicatesAbsoluteReports(t *testing.T) {
 	ctx := t.Context()
 	conn := monitorDB(t)
 	tx, err := conn.BeginTx(ctx, nil)
@@ -209,10 +209,6 @@ func TestNumericMeterSourcesMergeRetriedReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec("INSERT INTO meter_sources VALUES(1,'p:91','p:7'),(1,'p:92','p:7')")
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := time.Now().Truncate(time.Hour)
 	batch := []RouteUsage{{Bucket: now.Unix(), InboundID: 1, Tag: "entry", Target: "fallback/p:91", Up: 12, Down: 3}, {Bucket: now.Unix(), InboundID: 1, Tag: "entry", Target: "fallback/p:92", Up: 5, Down: 8}}
 	for range 2 {
@@ -225,7 +221,7 @@ func TestNumericMeterSourcesMergeRetriedReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	var up, down int64
-	if err := tx.QueryRow("SELECT up,down FROM route_hours WHERE target='fallback/p:7'").Scan(&up, &down); err != nil || up != 17 || down != 13 {
+	if err := tx.QueryRow("SELECT up,down FROM route_hours WHERE target='fallback/p:91'").Scan(&up, &down); err != nil || up != 12 || down != 5 {
 		t.Fatal(up, down, err)
 	}
 }
