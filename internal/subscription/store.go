@@ -292,7 +292,8 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 func uniqueNames(nodes []share.Node, groups []nodeGroup) []share.Node {
 	result := append([]share.Node{}, nodes...)
 	text := web.SubscriptionText()
-	used := map[string]bool{"proxy": true, "auto": true, "manual": true, "direct": true, "DIRECT": true, "REJECT": true,
+	used := map[string]bool{"proxy": true, "auto": true, "manual": true, "direct": true,
+		"DIRECT": true, "REJECT": true, "REJECT-DROP": true, "PASS": true, "PASS-RULE": true, "COMPATIBLE": true, "GLOBAL": true,
 		text["select"]: true, text["autoSelect"]: true, text["migrationNode"]: true}
 	var serverName string
 	for i := range result {

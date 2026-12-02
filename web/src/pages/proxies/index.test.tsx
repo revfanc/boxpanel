@@ -39,7 +39,7 @@ it('shows counts per inbound and unhealthy entry, and tests a saved proxy with i
   const proxy = {type:'https',host:'proxy.example.org',port:443,username:'alice',has_password:true}
   const requests: unknown[] = []
   mockAPI({
-    '/proxies': () => Response.json([{id:2, name:'Office', proxy, inbound_count:3, unhealthy:1}]),
+    '/proxies': () => Response.json([{id:2, name:'Office', proxy, inbound_count:3, unhealthy:1, pending:1}]),
     'POST /proxies/test': init => {
       requests.push(JSON.parse(String(init.body)))
       return Response.json({ip:'8.8.4.4'})
@@ -49,7 +49,7 @@ it('shows counts per inbound and unhealthy entry, and tests a saved proxy with i
   const table = within(await screen.findByRole('table', {name:ex.title}))
   expect(table.getAllByRole('columnheader')).toHaveLength(7)
   expect(table.getByRole('rowheader', {name:'Office'})).toBeVisible()
-  for (const name of ['HTTPS','proxy.example.org:443',ex.withAuth,'3',ex.proxyHealth(3,1)]) {
+  for (const name of ['HTTPS','proxy.example.org:443',ex.withAuth,'3','1 个入口异常，1 个入口待确认']) {
     expect(table.getByRole('cell',{name})).toBeVisible()
   }
   await user.click(table.getByRole('button',{name:ex.proxyTest}))

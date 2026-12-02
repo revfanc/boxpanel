@@ -108,7 +108,14 @@ func TestSubscriptionGroups(t *testing.T) {
 					if preset == "gfw_only" {
 						final = "direct"
 					}
-					if config.Route.Final != final || config.DNS.Servers[0].Tag != "dns-remote" || config.DNS.Servers[0].Detour != "proxy" {
+					if len(names) == 0 {
+						if len(config.Route.RuleSet) != 0 || config.DNS.Servers[0].Tag != "dns-local" {
+							t.Fatal("empty subscription requires offline routing and local DNS")
+						}
+					} else if config.DNS.Servers[0].Tag != "dns-remote" || config.DNS.Servers[0].Detour != "proxy" {
+						t.Fatal("remote DNS must use the selected node")
+					}
+					if config.Route.Final != final {
 						t.Fatal("route or remote DNS reference changed")
 					}
 					for _, set := range config.Route.RuleSet {

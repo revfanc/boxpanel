@@ -19,9 +19,10 @@ func TestClashDNSLeakProtection(t *testing.T) {
 			t.Run(preset+"/"+variant, func(t *testing.T) {
 				s := fixture(t)
 				s.Rules.Preset = preset
-				s.Rules.CustomDirect = []string{"direct.example", "same.example"}
-				s.Rules.CustomProxy = []string{"proxy.example", "same.example"}
+				s.Rules.CustomDirect = []string{"direct.example", "same.example", "child.split.example"}
+				s.Rules.CustomProxy = []string{"proxy.example", "same.example", "deep.direct.example", "split.example", "notdirect.example"}
 				if variant == "options" {
+					s.Rules.CustomDirect = append(s.Rules.CustomDirect, "apple.com")
 					s.Rules.DNS.FakeIP, s.Rules.IPv6, s.Rules.BlockAds = true, true, true
 					s.Rules.Source = "sagernet"
 					s.Rules.Mirror = "https://mirror.example/"
@@ -108,6 +109,10 @@ func TestClashDNSLeakProtection(t *testing.T) {
 				if !reflect.DeepEqual(d.Policy["+.proxy.example"], remote) || !reflect.DeepEqual(d.Policy["+.direct.example"], local) || !reflect.DeepEqual(d.Policy["+.same.example"], local) {
 					t.Fatal("custom DNS policy must follow direct/proxy precedence")
 				}
+				if d.Policy["+.deep.direct.example"] != nil || !reflect.DeepEqual(d.Policy["+.child.split.example"], local) ||
+					!reflect.DeepEqual(d.Policy["+.split.example"], remote) || !reflect.DeepEqual(d.Policy["+.notdirect.example"], remote) {
+					t.Fatal("overlapping suffixes must preserve direct priority at DNS label boundaries")
+				}
 				for key, resolvers := range d.Policy {
 					for _, resolver := range resolvers {
 						if slices.Contains(local, resolver) {
@@ -156,8 +161,11 @@ func TestClashDNSLeakProtection(t *testing.T) {
 						t.Fatal("gfw_only must proxy GFW DNS and leave other domains direct")
 					}
 				} else {
-					if !reflect.DeepEqual(d.Policy["rule-set:geosite-geolocation-!cn"], remote) || !reflect.DeepEqual(d.Policy["captive.apple.com"], remote) {
+					if !reflect.DeepEqual(d.Policy["rule-set:geosite-geolocation-!cn"], remote) || variant != "options" && !reflect.DeepEqual(d.Policy["captive.apple.com"], remote) {
 						t.Fatal("foreign real queries must use proxy DNS")
+					}
+					if variant == "options" && (d.Policy["captive.apple.com"] != nil || !reflect.DeepEqual(d.Policy["+.apple.com"], local)) {
+						t.Fatal("connectivity-check exception overrides explicit direct parent")
 					}
 				}
 				if variant == "empty" {
@@ -258,6 +266,60 @@ func TestSingboxDNSLeakProtection(t *testing.T) {
 			}
 			if !remote || !hijack || !aaaa || config.DNS.Final != final || preset == "bypass_cn" && !cn {
 				t.Fatalf("DNS protection missing for %s (FakeIP=%v)", preset, fakeIP)
+			}
+		}
+	}
+}
+
+func TestEmptySingboxUsesOnlyOfflineRules(t *testing.T) {
+	for _, ads := range []bool{false, true} {
+		s := fixture(t)
+		s.Nodes = nil
+		s.MigrationNotice = true // A display-only warning cannot carry DNS or rule downloads.
+		s.Rules.BlockAds, s.Rules.DNS.FakeIP = ads, true
+		s.Rules.CustomDirect = []string{"office.example"}
+		s.Rules.CustomProxy = []string{"proxy.example"}
+		raw, err := Render(s, Singbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type rule struct {
+			Action, Server, Outbound string
+			Suffix                   []string `json:"domain_suffix"`
+		}
+		var config struct {
+			DNS struct {
+				Servers []struct{ Tag string }
+				Rules   []rule
+			}
+			Route struct {
+				Rules []rule
+				Sets  []json.RawMessage `json:"rule_set"`
+			}
+		}
+		if err := json.Unmarshal(raw, &config); err != nil {
+			t.Fatal(err)
+		}
+		if len(config.Route.Sets) != 0 {
+			t.Fatal("empty subscription would download a rule set")
+		}
+		for _, server := range config.DNS.Servers {
+			if server.Tag != "dns-local" && server.Tag != "dns-bootstrap" {
+				t.Fatalf("unexpected empty subscription resolver %q", server.Tag)
+			}
+		}
+		for _, list := range [][]rule{config.Route.Rules, config.DNS.Rules} {
+			if len(list) == 0 || !reflect.DeepEqual(list[len(list)-1], rule{Action: "reject"}) {
+				t.Fatal("empty subscription needs a catch-all reject", list)
+			}
+			allowed := false
+			for _, r := range list {
+				if slices.Equal(r.Suffix, []string{"office.example"}) && (r.Outbound == "direct" || r.Server == "dns-local") {
+					allowed = true
+				}
+			}
+			if allowed == ads {
+				t.Fatal("custom direct should require an offline decision", list)
 			}
 		}
 	}

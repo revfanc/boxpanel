@@ -32,6 +32,8 @@ func TestUniqueDisplayNames(t *testing.T) {
 		{"suffix_collision", []string{"HK", "HK", "HK (2)"}, []string{"HK", "HK (2)", "HK (2) (2)"}},
 		{"reserved", []string{"proxy", "auto", "manual", "direct", "DIRECT", "REJECT", text["select"], text["autoSelect"]},
 			[]string{"proxy (2)", "auto (2)", "manual (2)", "direct (2)", "DIRECT (2)", "REJECT (2)", text["select"] + " (2)", text["autoSelect"] + " (2)"}},
+		{"mihomo_builtins", []string{"REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL"},
+			[]string{"REJECT-DROP (2)", "PASS (2)", "PASS-RULE (2)", "COMPATIBLE (2)", "GLOBAL (2)"}},
 		{"unsafe", []string{" a,b\r\nc\t\x00\x7f\u0085\u2028\u2029d ", "a,b", "a，b", `"quoted": [node] #/?%&`},
 			[]string{"a，b c d", "a，b", "a，b (2)", `"quoted": [node] #/?%&`}},
 	} {

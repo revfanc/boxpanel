@@ -22,7 +22,8 @@ const healthQuery = `WITH health AS (
  ELSE 'available' END status
  FROM exit_links l JOIN servers e ON e.id=l.entry_id LEFT JOIN servers s ON s.id=l.exit_id
 ), summary AS (
- SELECT proxy_id,count(*) FILTER(WHERE status IN ('unavailable','policy_pending','stale','removed','upgrade_required','address_required')) unhealthy
+ SELECT proxy_id,count(*) FILTER(WHERE status IN ('unavailable','policy_pending','stale','removed','upgrade_required','address_required')) unhealthy,
+ count(*) FILTER(WHERE status IN ('checking','syncing')) pending
  FROM health WHERE proxy_id IS NOT NULL GROUP BY proxy_id
 ), refs AS (
  SELECT target,count(*) inbound_count FROM inbound_exit_targets GROUP BY target
@@ -42,13 +43,14 @@ type ProxyView struct {
 	Proxy        publicEndpoint `json:"proxy"`
 	InboundCount int            `json:"inbound_count"`
 	Unhealthy    int            `json:"unhealthy"`
+	Pending      int            `json:"pending"`
 }
 
 func Proxies(ctx context.Context, tx *sql.Tx, id int64) ([]ProxyView, error) {
 	rows, err := tx.QueryContext(ctx, healthQuery+`
  SELECT p.id,p.name,json_extract(p.proxy,'$.type'),json_extract(p.proxy,'$.host'),json_extract(p.proxy,'$.port'),
  coalesce(json_extract(p.proxy,'$.username'),''),coalesce(json_extract(p.proxy,'$.password'),'')<>'',
- coalesce(r.inbound_count,0),coalesce(s.unhealthy,0)
+ coalesce(r.inbound_count,0),coalesce(s.unhealthy,0),coalesce(s.pending,0)
  FROM proxies p LEFT JOIN refs r ON r.target='p:'||p.id LEFT JOIN summary s ON s.proxy_id=p.id
  WHERE ?=0 OR p.id=? ORDER BY p.name,p.id`, time.Now().Add(-exitlink.ProbeExpires).Unix(), id, id)
 	if err != nil {
@@ -59,7 +61,7 @@ func Proxies(ctx context.Context, tx *sql.Tx, id int64) ([]ProxyView, error) {
 	for rows.Next() {
 		var v ProxyView
 		p := &v.Proxy
-		if err := rows.Scan(&v.ID, &v.Name, &p.Type, &p.Host, &p.Port, &p.Username, &p.HasPassword, &v.InboundCount, &v.Unhealthy); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &p.Type, &p.Host, &p.Port, &p.Username, &p.HasPassword, &v.InboundCount, &v.Unhealthy, &v.Pending); err != nil {
 			return nil, fmt.Errorf("read external proxy: %w", err)
 		}
 		result = append(result, v)
@@ -77,7 +79,8 @@ func Choices(ctx context.Context, tx *sql.Tx, entry int64) (any, error) {
 	}
 	rows, err := tx.QueryContext(ctx, healthQuery+`SELECT c.target,c.name,c.reason,coalesce(h.status,''),
  CASE WHEN p.id IS NOT NULL THEN coalesce(r.inbound_count,0) END,
- CASE WHEN p.id IS NOT NULL THEN coalesce(s.unhealthy,0) END
+ CASE WHEN p.id IS NOT NULL THEN coalesce(s.unhealthy,0) END,
+ CASE WHEN p.id IS NOT NULL THEN coalesce(s.pending,0) END
  FROM exit_choices c LEFT JOIN health h ON h.entry_id=c.entry_id AND h.target=c.target
  LEFT JOIN proxies p ON c.target='p:'||p.id LEFT JOIN summary s ON s.proxy_id=p.id LEFT JOIN refs r ON r.target=c.target
  WHERE c.entry_id=? ORDER BY c.name,c.target`, time.Now().Add(-exitlink.ProbeExpires).Unix(), entry)
@@ -92,11 +95,12 @@ func Choices(ctx context.Context, tx *sql.Tx, entry int64) (any, error) {
 		Status       string          `json:"status,omitempty"`
 		InboundCount *int            `json:"inbound_count,omitempty"`
 		Unhealthy    *int            `json:"unhealthy,omitempty"`
+		Pending      *int            `json:"pending,omitempty"`
 	}
 	servers, proxies := []choice{}, []choice{}
 	for rows.Next() {
 		var c choice
-		if err := rows.Scan(&c.Target, &c.Name, &c.Reason, &c.Status, &c.InboundCount, &c.Unhealthy); err != nil {
+		if err := rows.Scan(&c.Target, &c.Name, &c.Reason, &c.Status, &c.InboundCount, &c.Unhealthy, &c.Pending); err != nil {
 			return nil, fmt.Errorf("read exit target: %w", err)
 		}
 		if c.Target.Server() {
