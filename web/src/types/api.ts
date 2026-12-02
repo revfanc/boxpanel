@@ -172,7 +172,7 @@ export interface ExternalProxy {
 }
 export type ExitTarget = 'direct' | `p:${number}` | `s:${number}`
 export type TargetReason = 'self' | 'removed' | 'upgrade_required' | 'address_required'
-export interface TargetChoice { inbound_count?: number; unhealthy?: number; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
+export interface TargetChoice { inbound_count?: number; unhealthy?: number; pending?: number; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
 export interface ExitTargets {direct: 'direct'; servers: TargetChoice[]; proxies: TargetChoice[]}
 export interface InboundRoutePolicy {
   default: ExitTarget
@@ -181,7 +181,7 @@ export interface InboundRoutePolicy {
 }
 export interface SavedProxy {
   id: number; name: string; proxy: ExternalProxy
-  inbound_count: number; unhealthy: number
+  inbound_count: number; unhealthy: number; pending: number
 }
 export interface OverviewServer extends Server {
   system: ServerStatus

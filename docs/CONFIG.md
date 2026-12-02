@@ -313,7 +313,7 @@ Content-Disposition: attachment; filename*=UTF-8''<编码后的下载名>
   沿用 `proxy` 引用（gfw_only 的 final 仍为 `direct`）。
   字段见 [Selector](https://sing-box.sagernet.org/configuration/outbound/selector/) 和
   [URLTest](https://sing-box.sagernet.org/configuration/outbound/urltest/)。
-- fakeip 开启时增加 fakeip server 与对应 DNS 规则。
+- 启用 [DNS 反向映射](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/dns/index.md#reverse_mapping)。应用经内核查询真实 IP 后，即使后续 TUN 数据包没有可嗅探的主机名，内核也可用已记录的域名分流。系统缓存、应用自行解析或多个域名共用 IP 时，真实 IP 与域名的对应关系可能不完整。启用 FakeIP 且有节点时，代理域名的 A/AAAA 继续使用 FakeIP。
 - 节点 outbound：
   - vless_reality：`type: vless`, `flow: xtls-rprx-vision`, `tls.reality.{enabled, public_key, short_id}`, `tls.utls.{enabled, fingerprint}`, `tls.server_name`
   - hysteria2：`tls.server_name`；自签证书时在 `tls.certificate` 内嵌 PEM（优于 `insecure`）；端口跳跃用 `server_ports: ["20000:30000"]`；有 obfs 时 `obfs.{type: salamander, password}`
@@ -471,7 +471,7 @@ check 只校验格式，不启动 TUN、不连接节点、不下载 rule-set。
   支持域名、IPv4/IPv6、端口与路径；更新间隔 1h–30d。mirror 为空或以 `/` 结尾的 HTTPS 前缀，
   默认拼接 `{mirror}{原 URL}`；`rules.Mirror` 函数可注入其他重写策略。
 - 自定义域名每组至多 128 项，只接受 ASCII DNS 后缀，不接受 URL、通配符、IP、逗号。
-  direct 优先于 proxy，proxy 优先于预设国内规则；广告优先于其他业务规则。
+  直连优先于代理，代理优先于预设国内规则，广告优先于其他业务规则。已被直连父域覆盖的代理后缀从导出的连接和 DNS 规则中一并省略。
   Clash 的 gfw_only 使用本地默认 DNS，并为 GFW rule-set 指定经代理的远程 nameserver-policy（§4.4）。
   sing-box 在 bypass_cn 的域名决策之后、geoip-cn 之前显式 `resolve` 到 dns-remote，
   再检查私网和国内 IP，让 mixed/FakeIP 的域名目标也可命中 IP 规则；其他预设无需此解析。
@@ -482,14 +482,14 @@ check 只校验格式，不启动 TUN、不连接节点、不下载 rule-set。
   ASCII 逗号替换为全角逗号；控制字符和 Unicode 空白（含换行、行/段分隔符）替换为空格并合并连续空白。
   多台未移除的服务器时，仅默认名加上「服务器名 · 」前缀。其余标点由 yaml.v3 / JSON / net/url 编码。
   所有格式、分享页及单节点 links 使用同一显示名。
-  与已分配名称、proxy/auto/manual/direct、DIRECT/REJECT、「节点选择」或「自动选择」冲突时，
+  与已分配名称、proxy/auto/manual/direct、mihomo 内置名称（DIRECT、REJECT、REJECT-DROP、PASS、PASS-RULE、COMPATIBLE、GLOBAL）、「节点选择」或「自动选择」冲突时，
   从原显示名追加 ` (2)`、` (3)`，取第一个未占用的名称；自然带后缀的备注也参与碰撞检查。
   按显示顺序先到先分配，例如 `A, A, A (2)` 得到 `A, A (2), A (2) (2)`。
   「自动选择」始终保留，开关切换或节点数跨越门槛时不改节点名。升级时正好使用该旧备注的节点将加后缀。
   IPv6 URI 使用方括号；凭证、query、显示名片段由 net/url 编码。
 - 每次订阅读取一致 DB 快照，只导出启用入站及当前用户凭证；公开订阅对禁用/超额/过期用户返回 404。
   无节点仍输出可解析配置，未匹配直连规则的流量 reject；base64 是空列表。
-  空节点时 sing-box proxy 仅包含 direct 作为有效占位，仍保留末尾 reject 路由。
+  空节点时 sing-box 的 selector 保留 direct 占位。配置省略远程 DoH、远程规则集与 FakeIP，DNS 和连接均以 reject 收尾。私网 IP 仍可直连，关闭广告过滤时显式自定义直连后缀可使用本地 DNS 和直连。开启广告过滤时需要远程广告规则才能确认域名，此时暂停域名直连。刷新到有节点的订阅后恢复完整预设。
   Clash 节点选择为 `[REJECT]`，远端 DNS 及 MATCH 仍为 REJECT。
 - Hysteria2 读取 T2.3 的不可变公开证书文件，校验 SNI、有效期与 DB 中叶证书指纹；缺失/不一致时
   返回不可用，不生成无指纹的 insecure 订阅。开发模式没有 Apply 证书，须在 Linux 成功生效后导出。

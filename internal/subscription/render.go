@@ -165,20 +165,32 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 		out = append(out, auto)
 	}
 	out = append(out, object{"type": "direct", "tag": "direct"})
+	// Without a real node, remote lists cannot be bootstrapped safely. Keep
+	// only decisions that can be made offline, then reject everything else.
+	empty := len(names) == 0
+	if empty {
+		p.Tags = nil
+		p.Rules = []rules.Rule{{Kind: "private", Target: "direct"}}
+		if !s.Rules.BlockAds {
+			for _, domain := range s.Rules.CustomDirect {
+				p.Rules = append(p.Rules, rules.Rule{Kind: "domain", Value: strings.ToLower(domain), Target: "direct"})
+			}
+		}
+	}
 	routeRules := []object{{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}}
 	dnsRules := []object{}
 	if !s.Rules.IPv6 {
 		dnsRules = append(dnsRules, object{"query_type": []string{"AAAA"}, "action": "predefined", "rcode": "NOERROR"})
 	}
 	for _, r := range p.Rules {
-		if r.Value == "geoip-cn" && len(s.Nodes) > 0 {
+		if r.Kind == "set" && r.Value == "geoip-cn" {
 			// Domain destinations (including restored FakeIP names) do not
 			// acquire destination IPs just by matching an IP rule-set. Resolve
 			// only after all explicit domain decisions, with a real resolver.
 			routeRules = append(routeRules, object{"action": "resolve", "server": "dns-remote"}, object{"ip_is_private": true, "action": "route", "outbound": "direct"})
 		}
 		o := object{"action": "route", "outbound": r.Target}
-		if r.Target == "reject" || r.Target == "proxy" && len(s.Nodes) == 0 {
+		if r.Target == "reject" {
 			o = object{"action": "reject"}
 		}
 		switch r.Kind {
@@ -190,7 +202,7 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 			o["rule_set"] = []string{r.Value}
 		}
 		routeRules = append(routeRules, o)
-		if r.Kind == "private" || r.Value == "geoip-cn" {
+		if r.Kind == "private" || r.Kind == "set" && r.Value == "geoip-cn" {
 			continue
 		}
 		d := object{"action": "route", "server": "dns-local"}
@@ -218,7 +230,8 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 		}
 		dnsRules = append(dnsRules, d)
 	}
-	if len(s.Nodes) == 0 {
+	if empty {
+		dnsRules = append(dnsRules, object{"action": "reject"})
 		routeRules = append(routeRules, object{"action": "reject"})
 	}
 	sets := []object{}
@@ -226,8 +239,12 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 		u, _ := rules.URL(tag, s.Rules.Source, "singbox", s.Rules.Mirror, nil)
 		sets = append(sets, object{"type": "remote", "tag": tag, "format": "binary", "url": u, "http_client": object{"detour": "proxy"}, "update_interval": s.Rules.UpdateInterval})
 	}
-	servers := []object{dnsServer(s.Rules.DNS.Remote, "dns-remote", true), dnsServer(s.Rules.DNS.Local, "dns-local", false), {"type": "local", "tag": "dns-bootstrap"}}
-	if s.Rules.DNS.FakeIP {
+	servers := []object{dnsServer(s.Rules.DNS.Local, "dns-local", false), {"type": "local", "tag": "dns-bootstrap"}}
+	if !empty {
+		servers = append([]object{dnsServer(s.Rules.DNS.Remote, "dns-remote", true)}, servers...)
+	}
+	fakeIP := !empty && s.Rules.DNS.FakeIP
+	if fakeIP {
 		f := object{"type": "fakeip", "tag": "dns-fakeip", "inet4_range": "198.18.0.0/15"}
 		if s.Rules.IPv6 {
 			f["inet6_range"] = "2001:2::/48"
@@ -238,14 +255,14 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 		}
 	}
 	dnsFinal := "dns-remote"
-	if p.Final == "direct" {
+	if empty || p.Final == "direct" {
 		dnsFinal = "dns-local"
 	}
 	addresses := []string{"172.19.0.1/30"}
 	if s.Rules.IPv6 {
 		addresses = append(addresses, "fdfe:dead:beef::1/126")
 	}
-	return object{"log": object{"level": "warn"}, "dns": object{"servers": servers, "rules": dnsRules, "final": dnsFinal}, "inbounds": []object{{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true}, {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080}}, "outbounds": out, "route": object{"rules": routeRules, "rule_set": sets, "final": p.Final, "auto_detect_interface": true, "default_domain_resolver": "dns-local"}, "experimental": object{"cache_file": object{"enabled": true, "store_fakeip": s.Rules.DNS.FakeIP}}}, nil
+	return object{"log": object{"level": "warn"}, "dns": object{"reverse_mapping": true, "servers": servers, "rules": dnsRules, "final": dnsFinal}, "inbounds": []object{{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "strict_route": true}, {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080}}, "outbounds": out, "route": object{"rules": routeRules, "rule_set": sets, "final": p.Final, "auto_detect_interface": true, "default_domain_resolver": "dns-local"}, "experimental": object{"cache_file": object{"enabled": true, "store_fakeip": fakeIP}}}, nil
 }
 
 func clashConfig(s Snapshot, p rules.Plan) object {
@@ -378,7 +395,7 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 	if p.Final == "proxy" {
 		// Protect real-IP exceptions, while keeping explicit custom policies.
 		for _, domain := range realIPExceptions {
-			if _, exists := policy[domain]; !exists {
+			if _, exists := policy[domain]; !exists && !rules.CoveredBySuffix(strings.TrimPrefix(domain, "+."), s.Rules.CustomDirect) {
 				policy[domain] = remoteDNS
 			}
 		}

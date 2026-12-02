@@ -105,7 +105,7 @@ function ProxyRow({ item, edit, remove }: { item: SavedProxy; edit: () => void; 
     <td>{host.includes(':') ? '[' + host + ']' : host}:{port}</td>
     <td>{has_password ? ex.withAuth : ex.withoutAuth}</td>
     <td>{item.inbound_count}</td>
-    <td>{ex.proxyHealth(item.inbound_count, item.unhealthy)}</td>
+    <td>{ex.proxyHealth(item.inbound_count, item.unhealthy, item.pending)}</td>
     <td>
       <div className="flex gap-2">
         <Button size="sm" variant="outline" disabled={op.pending} onClick={test}>{ex.proxyTest}</Button>

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -114,10 +115,16 @@ func Build(s db.RulesSettings) (Plan, error) {
 	}
 	p.Rules = append(p.Rules, Rule{"private", "", "direct"})
 	for _, d := range s.CustomDirect {
-		p.Rules = append(p.Rules, Rule{"domain", d, "direct"})
+		p.Rules = append(p.Rules, Rule{"domain", strings.ToLower(d), "direct"})
 	}
 	for _, d := range s.CustomProxy {
-		p.Rules = append(p.Rules, Rule{"domain", d, "proxy"})
+		// A proxy suffix covered by a direct suffix can never win routing.
+		// Omit it from both plans so DNS longest-suffix matching agrees.
+		host := strings.ToLower(d)
+		if CoveredBySuffix(host, s.CustomDirect) {
+			continue
+		}
+		p.Rules = append(p.Rules, Rule{"domain", host, "proxy"})
 	}
 	switch s.Preset {
 	case "bypass_cn":
@@ -128,4 +135,13 @@ func Build(s db.RulesSettings) (Plan, error) {
 		p.Final = "direct"
 	}
 	return p, nil
+}
+
+// CoveredBySuffix reports whether a DNS suffix rule also covers this name.
+func CoveredBySuffix(name string, suffixes []string) bool {
+	host := strings.ToLower(name)
+	return slices.ContainsFunc(suffixes, func(suffix string) bool {
+		suffix = strings.ToLower(suffix)
+		return host == suffix || strings.HasSuffix(host, "."+suffix)
+	})
 }

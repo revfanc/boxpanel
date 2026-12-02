@@ -16,12 +16,12 @@ func TestPlansAndSources(t *testing.T) {
 		s.Preset = preset
 		s.BlockAds = true
 		s.CustomDirect = []string{"same.example"}
-		s.CustomProxy = []string{"same.example"}
+		s.CustomProxy = []string{"same.example", "api.SAME.example", "notsame.example"}
 		p, err := Build(s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.Rules[0].Target != "reject" || p.Rules[1].Kind != "private" || p.Rules[2].Target != "direct" || p.Rules[3].Target != "proxy" {
+		if p.Rules[0].Target != "reject" || p.Rules[1].Kind != "private" || p.Rules[2].Target != "direct" || p.Rules[3] != (Rule{"domain", "notsame.example", "proxy"}) {
 			t.Fatal(p)
 		}
 		if (p.Final == "direct") != (preset == "gfw_only") {

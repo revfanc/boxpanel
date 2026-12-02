@@ -1,6 +1,7 @@
 {
   "dns": {
     "final": "dns-local",
+    "reverse_mapping": true,
     "rules": [
       {
         "action": "predefined",
@@ -10,21 +11,10 @@
         "rcode": "NOERROR"
       },
       {
-        "action": "route",
-        "rule_set": [
-          "geosite-gfw"
-        ],
-        "server": "dns-remote"
+        "action": "reject"
       }
     ],
     "servers": [
-      {
-        "detour": "proxy",
-        "path": "/dns-query",
-        "server": "1.1.1.1",
-        "tag": "dns-remote",
-        "type": "https"
-      },
       {
         "path": "/dns-query",
         "server": "223.5.5.5",
@@ -81,18 +71,7 @@
     "auto_detect_interface": true,
     "default_domain_resolver": "dns-local",
     "final": "direct",
-    "rule_set": [
-      {
-        "format": "binary",
-        "http_client": {
-          "detour": "proxy"
-        },
-        "tag": "geosite-gfw",
-        "type": "remote",
-        "update_interval": "1d",
-        "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs"
-      }
-    ],
+    "rule_set": [],
     "rules": [
       {
         "action": "sniff"
@@ -105,12 +84,6 @@
         "action": "route",
         "ip_is_private": true,
         "outbound": "direct"
-      },
-      {
-        "action": "reject",
-        "rule_set": [
-          "geosite-gfw"
-        ]
       },
       {
         "action": "reject"

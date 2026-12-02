@@ -422,7 +422,12 @@ export const zhCN = {
     title: '代理', name: '代理名称', add: '新建代理…', routing: '出口', directTarget: '本机直连', unmatched: '未匹配时使用',
     advanced: '高级规则', servers: '服务器', kind: '代理协议',
     onlyMatching: '仅匹配的流量', empty: '还没有代理。',
-    proxyHealth: (inbounds: number, unhealthy: number) => unhealthy ? `${unhealthy} 个入口异常` : inbounds ? '正常' : '未使用',
+    proxyHealth: (inbounds: number, unhealthy: number, pending: number) => {
+      const states = []
+      if (unhealthy) states.push(`${unhealthy} 个入口异常`)
+      if (pending) states.push(`${pending} 个入口待确认`)
+      return states.join('，') || (inbounds ? '正常' : '未使用')
+    },
     removeHint: '删除后无法恢复。请先修改引用此代理的入站。',
     references: { inbounds: '引用的入站' },
     address: '地址和端口', auth: '认证', withAuth: '有', withoutAuth: '无', inboundCount: '引用的入站数', health: '健康状态',

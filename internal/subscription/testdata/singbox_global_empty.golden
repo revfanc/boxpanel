@@ -1,6 +1,7 @@
 {
   "dns": {
-    "final": "dns-remote",
+    "final": "dns-local",
+    "reverse_mapping": true,
     "rules": [
       {
         "action": "predefined",
@@ -8,16 +9,12 @@
           "AAAA"
         ],
         "rcode": "NOERROR"
+      },
+      {
+        "action": "reject"
       }
     ],
     "servers": [
-      {
-        "detour": "proxy",
-        "path": "/dns-query",
-        "server": "1.1.1.1",
-        "tag": "dns-remote",
-        "type": "https"
-      },
       {
         "path": "/dns-query",
         "server": "223.5.5.5",

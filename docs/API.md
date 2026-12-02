@@ -396,9 +396,9 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 
 `proxy.type` 支持 `socks5`、`http`、`https`。更新或测试已保存的代理时，可在 `proxy` 内提交 `use_saved_password:true`。协议、主机、端口、账号必须与原配置一致，且新密码须为空。
 
-列表和详情返回 `id,name,proxy,inbound_count,unhealthy`。代理的认证字段为 `username,has_password`。同一入站在默认目标和多条规则中使用同一代理，只计一次引用。同一入口上的多个入站共用一次探测，异常只计一个入口。配置不可用、已确认故障、策略待生效及探测过期均计入异常。
+列表和详情返回 `id,name,proxy,inbound_count,unhealthy,pending`。代理的认证字段为 `username,has_password`。同一入站在默认目标和多条规则中使用同一代理，只计一次引用。同一入口上的多个入站共用一次探测，异常只计一个入口。配置不可用、已确认故障、策略待生效及探测过期均计入异常。等待同步或首次探测的入口计入 `pending`。
 
-可选目标按名称排序，返回 `{target,name,reason?,status?}`，代理额外返回全局的 `inbound_count,unhealthy`。`status` 表示该入口已有链路的状态。不可选原因为 `self`、`removed`、`address_required` 或 `upgrade_required`。服务器心跳离线仍可选择。每个入口和目标的一次配置故障写入一条 `exit_target_unavailable`，恢复时写入 `exit_target_recovered`。
+可选目标按名称排序，返回 `{target,name,reason?,status?}`，代理额外返回全局的 `inbound_count,unhealthy,pending`。`status` 表示该入口已有链路的状态。不可选原因为 `self`、`removed`、`address_required` 或 `upgrade_required`。服务器心跳离线仍可选择。每个入口和目标的一次配置故障写入一条 `exit_target_unavailable`，恢复时写入 `exit_target_recovered`。
 
 测试请求提交同一份代理草稿，`name` 可省略，编辑时可加 `id` 以复用密码。主控本机用当前参数经代理访问 HTTPS 回显服务，成功返回公网 IP。网络、认证或超时失败返回 422 `proxy_test_failed`。测试不写数据库，也不触发配置生效。
 

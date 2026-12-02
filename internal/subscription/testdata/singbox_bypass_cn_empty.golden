@@ -1,6 +1,7 @@
 {
   "dns": {
-    "final": "dns-remote",
+    "final": "dns-local",
+    "reverse_mapping": true,
     "rules": [
       {
         "action": "predefined",
@@ -10,21 +11,10 @@
         "rcode": "NOERROR"
       },
       {
-        "action": "route",
-        "rule_set": [
-          "geosite-cn"
-        ],
-        "server": "dns-local"
+        "action": "reject"
       }
     ],
     "servers": [
-      {
-        "detour": "proxy",
-        "path": "/dns-query",
-        "server": "1.1.1.1",
-        "tag": "dns-remote",
-        "type": "https"
-      },
       {
         "path": "/dns-query",
         "server": "223.5.5.5",
@@ -81,28 +71,7 @@
     "auto_detect_interface": true,
     "default_domain_resolver": "dns-local",
     "final": "proxy",
-    "rule_set": [
-      {
-        "format": "binary",
-        "http_client": {
-          "detour": "proxy"
-        },
-        "tag": "geosite-cn",
-        "type": "remote",
-        "update_interval": "1d",
-        "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs"
-      },
-      {
-        "format": "binary",
-        "http_client": {
-          "detour": "proxy"
-        },
-        "tag": "geoip-cn",
-        "type": "remote",
-        "update_interval": "1d",
-        "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs"
-      }
-    ],
+    "rule_set": [],
     "rules": [
       {
         "action": "sniff"
@@ -115,20 +84,6 @@
         "action": "route",
         "ip_is_private": true,
         "outbound": "direct"
-      },
-      {
-        "action": "route",
-        "outbound": "direct",
-        "rule_set": [
-          "geosite-cn"
-        ]
-      },
-      {
-        "action": "route",
-        "outbound": "direct",
-        "rule_set": [
-          "geoip-cn"
-        ]
       },
       {
         "action": "reject"

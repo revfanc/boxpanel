@@ -39,14 +39,22 @@ func TestProxyLifecycle(t *testing.T) {
 	if strings.Contains(view, "private-fixture") || !strings.Contains(view, "has_password") {
 		t.Fatal("unsafe proxy view")
 	}
-	if _, err := f.conn.Exec("UPDATE exit_links SET checked_at=unixepoch(),available=1,policy_down=0; UPDATE exit_links SET available=0,policy_down=1 WHERE entry_id=1"); err != nil {
+	var initial exitservice.ProxyView
+	if err := json.Unmarshal([]byte(view), &initial); err != nil || initial.Pending != 2 || initial.Unhealthy != 0 {
+		t.Fatal("new paths should be pending once per entry", initial, err)
+	}
+	var choices struct{ Proxies []struct{ Pending int } }
+	if err := json.Unmarshal(f.call(t, "GET", "exit-targets?server_id=1", "", 200).Body.Bytes(), &choices); err != nil || len(choices.Proxies) != 1 || choices.Proxies[0].Pending != 2 {
+		t.Fatal("target choices should report pending entries", choices, err)
+	}
+	if _, err := f.conn.Exec("UPDATE servers SET applied_generation=desired_generation WHERE id=2; UPDATE exit_links SET checked_at=unixepoch(),available=1,policy_down=0; UPDATE exit_links SET available=0,policy_down=1 WHERE entry_id=1"); err != nil {
 		t.Fatal(err)
 	}
 	var summary map[string]any
 	if err := json.Unmarshal(f.call(t, "GET", "proxies/1", "", 200).Body.Bytes(), &summary); err != nil {
 		t.Fatal(err)
 	}
-	if summary["inbound_count"] != float64(3) || summary["unhealthy"] != float64(1) || summary["instances"] != nil {
+	if summary["inbound_count"] != float64(3) || summary["unhealthy"] != float64(1) || summary["pending"] != float64(0) || summary["instances"] != nil {
 		t.Fatal("incorrect proxy summary", summary)
 	}
 	before := state().Targets[0].Version
