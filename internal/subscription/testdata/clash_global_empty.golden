@@ -19,9 +19,14 @@ dns:
   follow-rule: true
   ipv6: false
   nameserver:
-    - https://223.5.5.5/dns-query
-    - https://doh.pub/dns-query
+    - https://1.1.1.1/dns-query
   nameserver-policy:
+    '*.lan':
+      - https://223.5.5.5/dns-query
+      - https://doh.pub/dns-query
+    '*.local':
+      - https://223.5.5.5/dns-query
+      - https://doh.pub/dns-query
     +.msftconnecttest.com:
       - https://1.1.1.1/dns-query
     +.msftncsi.com:
@@ -30,9 +35,13 @@ dns:
       - https://1.1.1.1/dns-query
     captive.apple.com:
       - https://1.1.1.1/dns-query
+    localhost.ptlink:
+      - https://223.5.5.5/dns-query
+      - https://doh.pub/dns-query
+    localhost.ptlogin2.qq.com:
+      - https://223.5.5.5/dns-query
+      - https://doh.pub/dns-query
     ntp.*.com:
-      - https://1.1.1.1/dns-query
-    rule-set:geosite-geolocation-!cn:
       - https://1.1.1.1/dns-query
     time.*.com:
       - https://1.1.1.1/dns-query
@@ -50,14 +59,7 @@ proxy-groups:
     proxies:
       - REJECT
     type: select
-rule-providers:
-  geosite-geolocation-!cn:
-    behavior: domain
-    format: yaml
-    interval: 86400
-    proxy: 节点选择
-    type: http
-    url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/geolocation-!cn.yaml
+rule-providers: {}
 rules:
   - IP-CIDR,1.1.1.1/32,REJECT,no-resolve
   - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve

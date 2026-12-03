@@ -174,7 +174,7 @@ func Initialize(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	rules := db.RulesSettings{Preset: "bypass_cn", Source: "metacubex", UpdateInterval: "1d",
 		CustomDirect: []string{}, CustomProxy: []string{},
-		DNS: db.DNSSettings{Remote: "https://1.1.1.1/dns-query", Local: "https://223.5.5.5/dns-query"}}
+		DNS: db.DNSSettings{Remote: "https://1.1.1.1/dns-query", Local: "https://223.5.5.5/dns-query", FakeIP: true}}
 	if err := db.SetSetting(ctx, tx, db.Rules, rules); err != nil {
 		return result, err
 	}

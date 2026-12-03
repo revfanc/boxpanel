@@ -93,12 +93,19 @@ func stageV03(t *testing.T, conn *sql.DB, dir string) (string, *sql.DB) {
 func TestV03RestoreConfigAndSubscriptionGoldens(t *testing.T) {
 	dir, conn := fixture(t)
 	ctx := context.Background()
+	// Model the stored preference in a v0.3 archive independently of fresh-install defaults.
+	rules, err := db.GetSetting(ctx, conn, db.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules.DNS.FakeIP = false
 	if _, err := conn.Exec(`DELETE FROM inbounds WHERE id=2;
 		UPDATE inbounds SET tag='vless-reality-443',remark='香港 Reality',options='{"server_name":"www.example.com","handshake_server":"www.example.com","handshake_port":443,"private_key":"EBEREREREREREREREREREREREREREREREREREREREVE","public_key":"e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM","short_ids":["0123456789abcdef","12345678"],"fingerprint":"chrome"}' WHERE id=1;
 		INSERT INTO users(id,name,uuid,password,sub_token,created_at) VALUES(2,'bob','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','test-bob-password','test-bob-token',1);`); err != nil {
 		t.Fatal(err)
 	}
 	for _, err := range []error{
+		db.SetSetting(ctx, conn, db.Rules, rules),
 		db.SetSetting(ctx, conn, db.PublicHost, "203.0.113.8"),
 		db.SetSetting(ctx, conn, db.ClashAPIPort, 19090),
 		db.SetSetting(ctx, conn, db.ClashAPISecret, "test-only-clash-secret"),

@@ -400,10 +400,10 @@ Let's Encrypt 自 2026-01-15 起正式签发 IP 地址证书（必须使用 `sho
 1. `dns.enhanced-mode: fake-ip`，`fake-ip-range: 198.18.0.1/16`，`fake-ip-filter` 至少含 `*.lan`、`*.local`、`localhost.ptlink`、
    常见 NTP/系统连通性检测域名（如 `time.*.com`、`+.msftconnecttest.com`、`+.msftncsi.com`、`captive.apple.com`），
    以及 `rule-set:geosite-cn`（仅在客户端支持时；不支持就不加，以兼容性为准，写明依据）。
-2. 默认 `nameserver` 改为国内 DoH（`https://223.5.5.5/dns-query`、`https://doh.pub/dns-query`）只用于直连域名；
-   **外网域名不在本地解析**：fake-ip 下按域名交给代理，由服务端 resolve。
-   `nameserver-policy` 保留 geosite-cn → 国内 DoH；如需远端 DNS（例如 `geolocation-!cn`），必须走代理
-   （`https://1.1.1.1/dns-query#节点选择` 语法，或 `respect-rules: true` + `proxy-server-nameserver`，按 mihomo 官方文档核实并引用）。
+2. 真实 DNS 查询的默认路径与预设一致。bypass_cn/global 下未命中策略的域名使用经代理的远程 DoH，
+   包括 mihomo 建立 UDP 连接时的解析；gfw_only 默认使用本地 DoH。
+   国内直连规则、显式直连后缀与节点地址使用本地 DoH（默认阿里/腾讯）。远端 DoH 通过
+   `respect-rules: true`、`proxy-server-nameserver` 和端点路由走代理。字段与例外见 CONFIG.md §4.4。
 3. 所有 IP 类规则（`IP-CIDR`、`RULE-SET,geoip-cn`）加 `no-resolve`，避免为匹配规则在本地解析外网域名。
 4. `rule-providers` 改用通用格式：`format: yaml`（`.yaml` 文件，MetaCubeX meta-rules-dat 同路径已存在，已核实 200），
    不再输出 mihomo 专有的 `mrs`，以兼容 Stash 等非 mihomo 客户端；仍通过 `proxy: 节点选择` 下载。
@@ -1700,6 +1700,12 @@ T8.2–T8.4 已有：生成加入命令、有效令牌与撤销、状态/版本/
 - [x] 空节点 sing-box 订阅使用离线可判定的规则，拒绝其余 DNS 查询和连接。
 - [x] mihomo 重叠域名的 DNS 与连接选择一致，节点显示名避开内置策略。
 - [x] 代理汇总区分等待同步或首次探测的入口，入站出口编辑器统一字段与操作按钮间距。
+
+### T9.17a 客户端 DNS 与出口分流（v1.0.3）
+
+- [x] sing-box 新安装默认开启 FakeIP，保留已有设置及旧备份的显式关闭值。
+- [x] sing-box 绕过大陆预设保留未匹配的目标域名，已知国内 IP 仍走直连。Clash 默认走代理的预设用远程 DoH 解析未收录的域名。
+- [x] 规则页说明冷启动下载及 GFW 列表缺失时的直连风险，代理页区分入口 HTTPS 健康探测、主控测试与 UDP 转发。
 
 ## M7 后续增强（MVP 之后，按需排期）
 

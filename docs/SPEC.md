@@ -205,7 +205,7 @@ CREATE TABLE user_servers (                   -- T9.2，仅 all_servers=0 的用
 - 初始化拒绝含有任何业务数据的 DB（允许仅迁移过的空库）；事务的写锁保证并发初始化只有一次成功。
 - `setup_completed=false`、`setup_step="welcome"`、`panel_name="boxpanel"`、`block_bittorrent=true`。
 - `rules` 使用 CONFIG.md §3 的 `bypass_cn` / `metacubex` / `1d` 和 DNS 默认值，
-  自定义域名列表为空（文档中的 example 域名仅是示例）；广告过滤、fakeip、IPv6 默认关闭。
+  自定义域名列表为空（文档中的 example 域名仅是示例）。新安装默认开启 sing-box FakeIP，广告过滤和 IPv6 默认关闭。升级与恢复备份沿用库中保存的 DNS 设置。
 - `singbox_version=""` 表示尚未安装，不在 T1.2 硬编码或下载后续任务的内核版本。
 - 不创建代理用户、入站或 sing-box 配置；仅初始化管理员、设置和面板证书。
 

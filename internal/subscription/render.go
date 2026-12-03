@@ -183,12 +183,6 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 		dnsRules = append(dnsRules, object{"query_type": []string{"AAAA"}, "action": "predefined", "rcode": "NOERROR"})
 	}
 	for _, r := range p.Rules {
-		if r.Kind == "set" && r.Value == "geoip-cn" {
-			// Domain destinations (including restored FakeIP names) do not
-			// acquire destination IPs just by matching an IP rule-set. Resolve
-			// only after all explicit domain decisions, with a real resolver.
-			routeRules = append(routeRules, object{"action": "resolve", "server": "dns-remote"}, object{"ip_is_private": true, "action": "route", "outbound": "direct"})
-		}
 		o := object{"action": "route", "outbound": r.Target}
 		if r.Target == "reject" {
 			o = object{"action": "reject"}
@@ -345,13 +339,9 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 			seenDNSHosts[host] = true
 		}
 	}
+	localExceptions := []string{"*.lan", "*.local", "localhost.ptlink", "localhost.ptlogin2.qq.com"}
 	realIPExceptions := []string{"time.*.com", "ntp.*.com", "+.pool.ntp.org", "+.msftconnecttest.com", "+.msftncsi.com", "captive.apple.com"}
-	fakeIPFilter := append([]string{"*.lan", "*.local", "localhost.ptlink", "localhost.ptlogin2.qq.com"}, realIPExceptions...)
-	tags := append([]string{}, p.Tags...)
-	if p.Final == "proxy" {
-		tags = append(tags, "geosite-geolocation-!cn")
-		policy["rule-set:geosite-geolocation-!cn"] = remoteDNS
-	}
+	fakeIPFilter := append(localExceptions, realIPExceptions...)
 	for _, r := range p.Rules {
 		t := target(r.Target)
 		if r.Target == "proxy" && len(s.Nodes) == 0 {
@@ -392,8 +382,16 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 			}
 		}
 	}
+	nameserver := localDNS
 	if p.Final == "proxy" {
-		// Protect real-IP exceptions, while keeping explicit custom policies.
+		// Fake-IP still needs a real lookup for some UDP connections. An
+		// unlisted destination must use the same default as its traffic.
+		nameserver = remoteDNS
+		for _, domain := range localExceptions {
+			if !rules.CoveredBySuffix(strings.TrimPrefix(domain, "*."), s.Rules.CustomProxy) {
+				policy[domain] = localDNS
+			}
+		}
 		for _, domain := range realIPExceptions {
 			if _, exists := policy[domain]; !exists && !rules.CoveredBySuffix(strings.TrimPrefix(domain, "+."), s.Rules.CustomDirect) {
 				policy[domain] = remoteDNS
@@ -407,7 +405,7 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 	}
 	providers := object{}
 	interval, _ := rules.Interval(s.Rules.UpdateInterval)
-	for _, tag := range tags {
+	for _, tag := range p.Tags {
 		u, _ := rules.URL(tag, s.Rules.Source, "clash", s.Rules.Mirror, nil)
 		behavior := "domain"
 		if tag == "geoip-cn" {
@@ -438,7 +436,7 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 			"respect-rules": true, "follow-rule": true,
 			"fake-ip-range": "198.18.0.1/16", "fake-ip-filter": fakeIPFilter,
 			"default-nameserver": []string{"https://223.5.5.5/dns-query"},
-			"nameserver":         localDNS, "nameserver-policy": policy, "proxy-server-nameserver": localDNS,
+			"nameserver":         nameserver, "nameserver-policy": policy, "proxy-server-nameserver": localDNS,
 		},
 		"proxies": proxies, "proxy-groups": groups,
 		"rule-providers": providers, "rules": lines,

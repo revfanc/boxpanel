@@ -9,6 +9,14 @@
           "AAAA"
         ],
         "rcode": "NOERROR"
+      },
+      {
+        "action": "route",
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "server": "dns-fakeip"
       }
     ],
     "servers": [
@@ -28,13 +36,18 @@
       {
         "tag": "dns-bootstrap",
         "type": "local"
+      },
+      {
+        "inet4_range": "198.18.0.0/15",
+        "tag": "dns-fakeip",
+        "type": "fakeip"
       }
     ]
   },
   "experimental": {
     "cache_file": {
       "enabled": true,
-      "store_fakeip": false
+      "store_fakeip": true
     }
   },
   "inbounds": [

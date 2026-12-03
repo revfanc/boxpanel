@@ -53,6 +53,8 @@ func TestGolden(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					s := fixture(t)
 					s.Rules.Preset = preset
+					// Cover the new installation default and subscriptions with a saved opt-out.
+					s.Rules.DNS.FakeIP = variant == "default" || variant == "options"
 					if variant == "options" {
 						s.Rules.BlockAds = true
 						s.Rules.Source = "sagernet"
@@ -61,7 +63,6 @@ func TestGolden(t *testing.T) {
 						s.Rules.CustomDirect = []string{"local.example"}
 						s.Rules.CustomProxy = []string{"proxy.example"}
 						s.Rules.IPv6 = true
-						s.Rules.DNS.FakeIP = true
 						s.Rules.DNS.Local = "https://dns.example:8443/custom-query"
 						s.Nodes[1].Hysteria2.ObfsPassword = "test-obfs:#特殊"
 						s.Nodes[1].Hysteria2.PortHopping = confgen.PortHopping{Enabled: true, Start: 20000, End: 30000}
@@ -264,9 +265,10 @@ func TestDNSAndIPRouting(t *testing.T) {
 			}
 		}
 		Route struct {
+			Final string
 			Rules []struct {
-				Action, Server string
-				RuleSet        []string `json:"rule_set"`
+				Action, Outbound string
+				RuleSet          []string `json:"rule_set"`
 			}
 		}
 	}
@@ -291,13 +293,16 @@ func TestDNSAndIPRouting(t *testing.T) {
 	if err = json.Unmarshal(b, &config); err != nil {
 		t.Fatal(err)
 	}
-	resolved := false
+	directCN := false
 	for _, r := range config.Route.Rules {
-		if r.Action == "resolve" && r.Server == "dns-remote" {
-			resolved = true
+		if r.Action == "resolve" {
+			t.Fatal("bypass_cn must pass unmatched domain destinations to the proxy without a DNS lookup")
 		}
-		if len(r.RuleSet) > 0 && r.RuleSet[0] == "geoip-cn" && !resolved {
-			t.Fatal("country IP matching requires resolved domain addresses")
+		if len(r.RuleSet) > 0 && r.RuleSet[0] == "geoip-cn" && r.Outbound == "direct" {
+			directCN = true
 		}
+	}
+	if !directCN || config.Route.Final != "proxy" {
+		t.Fatal("bypass_cn must route known domestic IPs directly and unmatched destinations through the proxy")
 	}
 }
