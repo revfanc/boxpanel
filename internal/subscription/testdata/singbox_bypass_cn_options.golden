@@ -241,15 +241,6 @@
         ]
       },
       {
-        "action": "resolve",
-        "server": "dns-remote"
-      },
-      {
-        "action": "route",
-        "ip_is_private": true,
-        "outbound": "direct"
-      },
-      {
         "action": "route",
         "outbound": "direct",
         "rule_set": [

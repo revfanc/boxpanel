@@ -12,6 +12,17 @@
       },
       {
         "action": "route",
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "rule_set": [
+          "geosite-gfw"
+        ],
+        "server": "dns-fakeip"
+      },
+      {
+        "action": "route",
         "rule_set": [
           "geosite-gfw"
         ],
@@ -35,13 +46,18 @@
       {
         "tag": "dns-bootstrap",
         "type": "local"
+      },
+      {
+        "inet4_range": "198.18.0.0/15",
+        "tag": "dns-fakeip",
+        "type": "fakeip"
       }
     ]
   },
   "experimental": {
     "cache_file": {
       "enabled": true,
-      "store_fakeip": false
+      "store_fakeip": true
     }
   },
   "inbounds": [

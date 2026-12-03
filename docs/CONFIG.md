@@ -204,7 +204,7 @@ T2.2 不写服务端 JSON、不重启服务、不生成端口跳跃规则、不�
   "source": "metacubex",                // metacubex | sagernet
   "mirror": "",                         // 空=GitHub 原始地址；可填 jsDelivr 等前缀
   "update_interval": "1d",
-  "dns": { "remote": "https://1.1.1.1/dns-query", "local": "https://223.5.5.5/dns-query", "fakeip": false },
+  "dns": { "remote": "https://1.1.1.1/dns-query", "local": "https://223.5.5.5/dns-query", "fakeip": true },
   "ipv6": false
 }
 ```
@@ -268,17 +268,19 @@ Content-Disposition: attachment; filename*=UTF-8''<编码后的下载名>
   "dns": {
     "servers": [
       { "type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy" },
-      { "type": "https", "tag": "dns-local", "server": "223.5.5.5" }
+      { "type": "https", "tag": "dns-local", "server": "223.5.5.5" },
+      { "type": "fakeip", "tag": "dns-fakeip", "inet4_range": "198.18.0.0/15" }
     ],
     "rules": [
       { "query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR" },
-      { "rule_set": ["geosite-cn"], "action": "route", "server": "dns-local" }
+      { "rule_set": ["geosite-cn"], "action": "route", "server": "dns-local" },
+      { "query_type": ["A", "AAAA"], "action": "route", "server": "dns-fakeip" }
     ],
     "final": "dns-remote"
   },
   "inbounds": [
     { "type": "tun", "tag": "tun-in",
-      "address": ["172.19.0.1/30", "fdfe:dead:beef::1/126"],
+      "address": ["172.19.0.1/30"],
       "auto_route": true, "strict_route": true },
     { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080 }
   ],
@@ -302,7 +304,7 @@ Content-Disposition: attachment; filename*=UTF-8''<编码后的下载名>
     "auto_detect_interface": true,
     "default_domain_resolver": "dns-local"
   },
-  "experimental": { "cache_file": { "enabled": true } }
+  "experimental": { "cache_file": { "enabled": true, "store_fakeip": true } }
 }
 ```
 
@@ -347,10 +349,13 @@ dns:
     - captive.apple.com
     - 'rule-set:geosite-cn'          # 仅 bypass_cn
   default-nameserver: [https://223.5.5.5/dns-query]
-  nameserver: [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
+  nameserver: [https://1.1.1.1/dns-query]  # bypass_cn / global 的默认流量走代理
   nameserver-policy:
+    '*.lan': [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
+    '*.local': [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
+    localhost.ptlink: [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
+    localhost.ptlogin2.qq.com: [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
     'rule-set:geosite-cn': [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
-    'rule-set:geosite-geolocation-!cn': ['https://1.1.1.1/dns-query']
     'time.*.com': ['https://1.1.1.1/dns-query']
     'ntp.*.com': ['https://1.1.1.1/dns-query']
     '+.pool.ntp.org': ['https://1.1.1.1/dns-query']
@@ -385,7 +390,6 @@ proxy-groups:
 rule-providers:
   geosite-cn: { type: http, behavior: domain, format: yaml, url: <见 §3>, interval: 86400, proxy: 节点选择 }
   geoip-cn:   { type: http, behavior: ipcidr, format: yaml, url: <见 §3>, interval: 86400, proxy: 节点选择 }
-  geosite-geolocation-!cn: { type: http, behavior: domain, format: yaml, url: <见 §3>, interval: 86400, proxy: 节点选择 }
 rules:
   - IP-CIDR,1.1.1.1/32,节点选择,no-resolve
   - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve
@@ -409,18 +413,21 @@ T6.5（2026-11-09）防泄漏与兼容边界：
   `settings.rules.dns.fakeip/ipv6` 继续保留，只控制 sing-box 输出，规则页注明区别，不迁移旧设置。
 - 默认国内 DoH 用于直连域名及节点地址；显式修改 `dns.local` 时保留该单一服务器，管理员应选择
   国内可用的 DoH。`default-nameserver` 固定为 IP 地址的国内 DoH，只引导解析 DNS 服务器域名。
-  普通代理 A 查询返回 Fake-IP，连接携带域名交服务端解析；所有 IP-CIDR/IP-CIDR6 和 geoip-cn
+  普通代理 A 查询返回 Fake-IP。TCP 连接可以携带域名交服务端解析。所有 IP-CIDR/IP-CIDR6 和 geoip-cn
   规则均带 no-resolve，不为规则匹配提前查目标 IP。已知 IP 仍可命中国内/私网规则。
 - custom_proxy、gfw_only 的 GFW DNS 策略使用 `dns.remote`，通过 `respect-rules: true` 遵守路由；
   远端 DoH 的精确域名/IP 路由置于最前并指向节点选择，国内 DoH/引导地址明确 DIRECT。
   同一主机同时用作 local/remote 时代理优先；空节点时远端 DNS 为 REJECT，不能自动直连。
   `proxy-server-nameserver` 隔离节点解析，Stash 用 `follow-rule: true` 遵守相同路由；
-  不依赖 Stash 文档未确认的 `#代理名` 语法。bypass_cn/global 另加载
-  geolocation-!cn 供真实 DNS 查询使用，NTP/连通性检测的真实 IP 例外也明确经代理。
+  bypass_cn/global 的默认流量走代理，未命中域名策略的真实查询使用远程 DoH，包括 HTTPS 记录和
+  [mihomo 建立 UDP 连接时所需的目标 IP](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/adapter/outbound/base.go#L168-L177)。
+  LAN/本机登录域名例外使用本地 DNS，NTP/连通性检测例外使用远程 DNS，显式自定义后缀优先。
   custom_direct 仍使用本地 DNS，同一后缀 direct 优先；gfw_only 中非 GFW 域名直连是预期。
+  首次导入没有缓存时，远程规则集需要通过节点下载。在 mihomo 的 gfw_only 下，若 GFW 列表下载失败，
+  依赖该列表的域名可能命中最终直连。可检查节点或镜像，刷新规则后重试。
   不输出直连境外 fallback。直连使用客户端自带的直连模式，防泄漏路径以选择代理节点为前提。
-- Fake-IP 不能覆盖应用自行使用的 DNS/DoH；未列入远程 policy 的非 A/AAAA 查询仍按默认 nameserver
-  处理。这里修复代理连接的地址解析路径及境外 DoH 直连，不声称接管设备所有 DNS 流量。
+- 应用自带 DNS/DoH 时，其解析路径取决于客户端是否接管相应流量。远程 DoH 经过所选入口后，
+  由该入站的路由策略决定是否继续走外部出口。
 - [mihomo DNS](https://wiki.metacubex.one/config/dns/) 确认 `respect-rules`、节点独立 DNS、Fake-IP 与
   AAAA 回空；[规则说明](https://wiki.metacubex.one/config/rules/#no-resolve) 确认 no-resolve；
   [规则集合](https://wiki.metacubex.one/config/rule-providers/) 确认 YAML、behavior 和代理下载。
@@ -473,8 +480,8 @@ check 只校验格式，不启动 TUN、不连接节点、不下载 rule-set。
 - 自定义域名每组至多 128 项，只接受 ASCII DNS 后缀，不接受 URL、通配符、IP、逗号。
   直连优先于代理，代理优先于预设国内规则，广告优先于其他业务规则。已被直连父域覆盖的代理后缀从导出的连接和 DNS 规则中一并省略。
   Clash 的 gfw_only 使用本地默认 DNS，并为 GFW rule-set 指定经代理的远程 nameserver-policy（§4.4）。
-  sing-box 在 bypass_cn 的域名决策之后、geoip-cn 之前显式 `resolve` 到 dns-remote，
-  再检查私网和国内 IP，让 mixed/FakeIP 的域名目标也可命中 IP 规则；其他预设无需此解析。
+  sing-box 的 bypass_cn 对已知目标 IP 匹配私网与国内 IP 规则。目标只有域名时，按域名规则分流；
+  未收录的域名保留给代理解析，即使它最终解析到国内 IP。需要直连时可将该后缀加入自定义直连。
   FakeIP 只处理 A/AAAA，代理域名的其他查询类型仍显式路由到远程 DNS。
 - 节点在 `subscription.Store.Load` 的统一导出路径中按本机优先、远端服务器 ID 升序、同服务器内入站 ID 升序处理。
   remark 去首尾空白；空白/清理后为空时按协议使用 `Reality · <端口>` / `Hysteria2 · <端口>`，
@@ -513,7 +520,7 @@ check 只校验格式，不启动 TUN、不连接节点、不下载 rule-set。
 
 这是原规格的可用性缺口：SagerNet 没有 GFW 产物，只对这一列表回退 MetaCubeX；
 不能用 geolocation-!cn 替代，否则会改变 gfw_only 的语义。选择 sagernet 时其余规则保持该源。
-非中国规则供 Clash bypass_cn/global 的远程 DNS policy 使用；sing-box 的三个预设无需加载它。
+bypass_cn/global 通过默认 nameserver 覆盖未收录域名，生成的订阅无需下载非中国列表。
 
 ### T3.3 离线端到端验证边界
 

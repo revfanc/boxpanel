@@ -23,6 +23,7 @@ func TestClashDNSLeakProtection(t *testing.T) {
 				s.Rules.CustomProxy = []string{"proxy.example", "same.example", "deep.direct.example", "split.example", "notdirect.example"}
 				if variant == "options" {
 					s.Rules.CustomDirect = append(s.Rules.CustomDirect, "apple.com")
+					s.Rules.CustomProxy = append(s.Rules.CustomProxy, "ptlogin2.qq.com", "local")
 					s.Rules.DNS.FakeIP, s.Rules.IPv6, s.Rules.BlockAds = true, true, true
 					s.Rules.Source = "sagernet"
 					s.Rules.Mirror = "https://mirror.example/"
@@ -85,8 +86,8 @@ func TestClashDNSLeakProtection(t *testing.T) {
 				if variant != "custom_dns" && variant != "shared_dns" {
 					local = append(local, "https://doh.pub/dns-query")
 				}
-				if !reflect.DeepEqual(d.Nameserver, local) || !reflect.DeepEqual(d.ProxyServer, local) || !reflect.DeepEqual(d.Bootstrap, []string{"https://223.5.5.5/dns-query"}) || len(d.Fallback) != 0 {
-					t.Fatal("direct and bootstrap DNS must use domestic DoH defaults (or explicit local override), without a leaking fallback")
+				if !reflect.DeepEqual(d.ProxyServer, local) || !reflect.DeepEqual(d.Bootstrap, []string{"https://223.5.5.5/dns-query"}) || len(d.Fallback) != 0 {
+					t.Fatal("node and bootstrap DNS must remain independent of destination DNS, without fallback")
 				}
 				selectName := web.SubscriptionText()["select"]
 				remote := []string{s.Rules.DNS.Remote}
@@ -157,12 +158,22 @@ func TestClashDNSLeakProtection(t *testing.T) {
 				final := "MATCH," + selectName
 				if preset == "gfw_only" {
 					final = "MATCH,DIRECT"
-					if !reflect.DeepEqual(d.Policy["rule-set:geosite-gfw"], remote) || d.Policy["rule-set:geosite-geolocation-!cn"] != nil {
+					if !reflect.DeepEqual(d.Nameserver, local) || !reflect.DeepEqual(d.Policy["rule-set:geosite-gfw"], remote) {
 						t.Fatal("gfw_only must proxy GFW DNS and leave other domains direct")
 					}
 				} else {
-					if !reflect.DeepEqual(d.Policy["rule-set:geosite-geolocation-!cn"], remote) || variant != "options" && !reflect.DeepEqual(d.Policy["captive.apple.com"], remote) {
-						t.Fatal("foreign real queries must use proxy DNS")
+					if !reflect.DeepEqual(d.Nameserver, remote) {
+						t.Fatal("unlisted destinations needing real DNS (including UDP) must use proxy DNS")
+					}
+					if !reflect.DeepEqual(d.Policy["*.lan"], local) || !reflect.DeepEqual(d.Policy["localhost.ptlink"], local) {
+						t.Fatal("local Fake-IP exceptions lost their local resolver")
+					}
+					if variant == "options" {
+						if d.Policy["*.local"] != nil || d.Policy["localhost.ptlogin2.qq.com"] != nil || !reflect.DeepEqual(d.Policy["+.local"], remote) || !reflect.DeepEqual(d.Policy["+.ptlogin2.qq.com"], remote) {
+							t.Fatal("local exceptions override explicit proxy suffixes")
+						}
+					} else if !reflect.DeepEqual(d.Policy["*.local"], local) || !reflect.DeepEqual(d.Policy["localhost.ptlogin2.qq.com"], local) || !reflect.DeepEqual(d.Policy["captive.apple.com"], remote) {
+						t.Fatal("Fake-IP exceptions must retain their specific DNS policies")
 					}
 					if variant == "options" && (d.Policy["captive.apple.com"] != nil || !reflect.DeepEqual(d.Policy["+.apple.com"], local)) {
 						t.Fatal("connectivity-check exception overrides explicit direct parent")

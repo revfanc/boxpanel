@@ -20,8 +20,12 @@ dns:
   follow-rule: true
   ipv6: false
   nameserver:
-    - https://dns.example:8443/custom-query
+    - https://1.1.1.1/dns-query
   nameserver-policy:
+    '*.lan':
+      - https://dns.example:8443/custom-query
+    '*.local':
+      - https://dns.example:8443/custom-query
     +.local.example:
       - https://dns.example:8443/custom-query
     +.msftconnecttest.com:
@@ -34,12 +38,14 @@ dns:
       - https://1.1.1.1/dns-query
     captive.apple.com:
       - https://1.1.1.1/dns-query
+    localhost.ptlink:
+      - https://dns.example:8443/custom-query
+    localhost.ptlogin2.qq.com:
+      - https://dns.example:8443/custom-query
     ntp.*.com:
       - https://1.1.1.1/dns-query
     rule-set:geosite-cn:
       - https://dns.example:8443/custom-query
-    rule-set:geosite-geolocation-!cn:
-      - https://1.1.1.1/dns-query
     time.*.com:
       - https://1.1.1.1/dns-query
   proxy-server-nameserver:
@@ -108,13 +114,6 @@ rule-providers:
     proxy: 节点选择
     type: http
     url: https://mirror.example/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml
-  geosite-geolocation-!cn:
-    behavior: domain
-    format: yaml
-    interval: 43200
-    proxy: 节点选择
-    type: http
-    url: https://mirror.example/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/geolocation-!cn.yaml
 rules:
   - IP-CIDR,1.1.1.1/32,节点选择,no-resolve
   - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve

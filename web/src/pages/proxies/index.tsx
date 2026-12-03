@@ -143,6 +143,7 @@ export function ProxiesPage() {
       done={() => setEditing(undefined)} cancel={() => setEditing(undefined)} />}
     {!query.data.length ? <p>{ex.empty}</p> : <div className="overflow-x-auto rounded-xl border">
       <table className="w-full text-left text-sm" aria-label={ex.title}>
+        <caption className="caption-top px-4 py-2 text-left text-sm text-muted-foreground">{ex.probeHint}</caption>
         <thead className="border-b bg-muted/40 text-muted-foreground"><tr>
           {[ex.name, ex.kind, ex.address, ex.auth, ex.inboundCount, ex.health, t.inbounds.actions].map(label =>
             <th scope="col" key={label} className="whitespace-nowrap px-4 py-3 font-medium">{label}</th>)}

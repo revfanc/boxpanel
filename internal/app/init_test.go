@@ -62,7 +62,7 @@ func TestInitializePersistentStateAndReset(t *testing.T) {
 		t.Fatal("setup should be incomplete")
 	}
 	rules, err := db.GetSetting(ctx, conn, db.Rules)
-	if err != nil || rules.Preset != "bypass_cn" || len(rules.CustomDirect) != 0 {
+	if err != nil || rules.Preset != "bypass_cn" || len(rules.CustomDirect) != 0 || !rules.DNS.FakeIP {
 		t.Fatal("invalid default rules")
 	}
 	var hash string
