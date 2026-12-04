@@ -56,6 +56,29 @@ it('validates domains/DNS, saves all options including an uncommitted tag, and p
   await user.click(screen.getByRole('button', { name: t.common.remove('example.cn') }))
   expect(screen.queryByRole('button', { name: t.common.remove('example.cn') })).not.toBeInTheDocument()
 })
+it('lets an admin correct legacy DoH query URLs before submitting rules', async () => {
+  const legacy = { ...rules, dns: { ...rules.dns, remote: rules.dns.remote + '?profile=work', local: rules.dns.local + '?' } }
+  const fetch = mockAPI({
+    'GET /rules': () => Response.json(legacy),
+    'PUT /rules': init => Response.json(JSON.parse(String(init.body))),
+  })
+  const { user } = mountPage(<RulesPage />)
+  const remote = await screen.findByLabelText(t.rules.remote)
+  const local = screen.getByLabelText(t.rules.local)
+  expect(remote).toHaveValue(legacy.dns.remote)
+  await user.click(screen.getByRole('button', { name: t.common.save }))
+  expect(await screen.findAllByText(t.rules.dnsQueryInvalid)).toHaveLength(2)
+  expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+  await user.clear(local)
+  await user.type(local, rules.dns.local)
+  await user.clear(remote)
+  const replacement = 'https://resolver.example:8443/profile%3Fwork/dns-query'
+  await user.type(remote, replacement)
+  await user.click(screen.getByRole('button', { name: t.common.save }))
+  expect(await screen.findByText(t.common.saved)).toBeVisible()
+  const write = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')
+  expect(JSON.parse(String(write?.[1]?.body)).dns).toEqual({ ...rules.dns, remote: replacement })
+})
 it('loads previews only on demand, handles no users and errors, switches JSON/YAML and restores focus', async () => {
   let noUser = true
   let fail = true

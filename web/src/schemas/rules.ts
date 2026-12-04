@@ -7,6 +7,8 @@ export const domainSchema = z.string().refine((value) => hostSchema.safeParse(va
 const https = (value: string) => {
   try { const url = new URL(value); return value.startsWith('https://') && !!url.hostname && !url.username && !url.password && !url.hash && !/[\s\\]/.test(value) && url.port !== '0' } catch { return false }
 }
+const dnsURL = z.string().refine(https, t.rules.httpsInvalid)
+  .refine(value => !value.includes('?'), t.rules.dnsQueryInvalid)
 function interval(value: string) {
   if (/^\d+d$/.test(value)) return Number(value.slice(0, -1)) >= 1 && Number(value.slice(0, -1)) <= 30
   if (!/^(?:(?:\d+(?:\.\d*)?|\.\d+)(?:h|ms|m|s|us|µs|μs|ns))+$/.test(value)) return false
@@ -21,7 +23,7 @@ export const rulesSchema = z.object({
   proxy_draft: z.string().refine((value) => !value.trim() || domainSchema.safeParse(value.trim()).success, t.rules.domainInvalid),
   source: z.enum(['metacubex', 'sagernet']), mirror: z.string().refine((value) => !value || https(value) && value.endsWith('/') && !value.includes('?'), t.rules.mirrorInvalid),
   update_interval: z.string().refine(interval, t.rules.intervalInvalid),
-  dns: z.object({ remote: z.string().refine(https, t.rules.httpsInvalid), local: z.string().refine(https, t.rules.httpsInvalid), fakeip: z.boolean() }), ipv6: z.boolean(),
+  dns: z.object({ remote: dnsURL, local: dnsURL, fakeip: z.boolean() }), ipv6: z.boolean(),
 }).superRefine((value, ctx) => {
   for (const [list, draft] of [['custom_direct', 'direct_draft'], ['custom_proxy', 'proxy_draft']] as const) {
     if (value[draft].trim() && !value[list].includes(value[draft].trim().toLowerCase()) && value[list].length >= 128) ctx.addIssue({ code: 'custom', path: [draft], message: t.rules.domainInvalid })

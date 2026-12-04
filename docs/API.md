@@ -586,6 +586,7 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
   不返回服务端私钥；普通用户 CRUD 继续脱敏。URL 只使用保存的 public_host、sub_path、TLS 模式
   和实际监听端口（包括 CLI 初始覆盖），不信任 Host、X-Forwarded-*。端口切换后需重新获取订阅链接。
 - `/rules` PUT 为整体替换，200 返回保存后的规则；不重启 sing-box 服务。字段范围见 CONFIG.md。
+  本地或远程 DNS 地址含查询串（包括单独的 `?`）时返回 400 `invalid_argument`，`error.detail` 指明 `dns.local` 或 `dns.remote`。校验失败保留原规则。
   `/rules/preview` 默认 singbox，只接受单个 `format=singbox|clash`，选 ID 最小的用户，
   无用户为 404；200 返回 `{format,config}`，singbox 的 config 为 JSON 对象，clash 为 YAML 字符串。
   UUID、密码、混淆密码全部替换为 `[REDACTED]`，token 不包含在配置中；含转义的凭证同样脱敏。

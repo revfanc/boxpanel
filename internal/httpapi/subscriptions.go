@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/rules"
@@ -72,6 +73,16 @@ func (a *api) rulesPut(w http.ResponseWriter, r *http.Request) {
 	var input db.RulesSettings
 	if !decodeResource(w, r, &input) {
 		return
+	}
+	// Older settings may contain queries that Clash can still use. Enforce
+	// sing-box's path-only DoH support on writes so upgrades keep serving them.
+	for _, dns := range []struct{ field, address string }{
+		{"dns.remote", input.DNS.Remote}, {"dns.local", input.DNS.Local},
+	} {
+		if strings.Contains(dns.address, "?") {
+			a.resourceError(w, invalid(dns.field, "请换用 DNS 服务商提供的不带查询参数的 HTTPS 地址，例如 https://1.1.1.1/dns-query。"))
+			return
+		}
 	}
 	if err := rules.Validate(input); err != nil {
 		a.resourceError(w, invalid("rules", "请选择有效预设与规则源；DNS 使用 HTTPS，镜像以 / 结尾，更新间隔为 1h–30d，域名列表不含通配符或 URL。"))

@@ -141,6 +141,65 @@ func TestRulesUpdatesOnlyAffectSubscriptions(t *testing.T) {
 	}
 }
 
+func TestRulesDNSQueriesOnWrite(t *testing.T) {
+	f, _, _, _ := newSubscriptionAPI(t)
+	original := decodeResult[db.RulesSettings](t, f.call(t, "GET", "rules", "", 200))
+	for _, tt := range []struct{ field, suffix string }{
+		{"dns.remote", "?profile=private-value"}, {"dns.remote", "?"},
+		{"dns.local", "?profile=private-value"}, {"dns.local", "?"},
+	} {
+		edited := original
+		edited.Preset = "global"
+		if tt.field == "dns.local" {
+			edited.DNS.Local += tt.suffix
+		} else {
+			edited.DNS.Remote += tt.suffix
+		}
+		body, err := json.Marshal(edited)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := f.call(t, "PUT", "rules", string(body), 400)
+		problem := decodeResult[struct {
+			Error struct{ Code, Detail, Hint string }
+		}](t, response).Error
+		if problem.Code != "invalid_argument" || problem.Detail != tt.field || !strings.Contains(problem.Hint, "查询参数") || strings.Contains(response.Body.String(), "private-value") {
+			t.Fatalf("expected a redacted validation error for %s", tt.field)
+		}
+	}
+	got := decodeResult[db.RulesSettings](t, f.call(t, "GET", "rules", "", 200))
+	if got.DNS != original.DNS || got.Preset != original.Preset {
+		t.Fatal("rejected rule update changed saved settings")
+	}
+
+	// An upgrade can encounter a resolver URL written by an older panel.
+	legacy := original
+	legacy.DNS.Remote += "?profile=legacy"
+	if err := db.SetSetting(t.Context(), f.conn, db.Rules, legacy); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "POST", "users", `{"name":"alice"}`, 201)
+	f.write(t, "POST", "inbounds", `{"protocol":"vless_reality","options":{"server_name":"www.example.com"}}`, 201)
+	got = decodeResult[db.RulesSettings](t, f.call(t, "GET", "rules", "", 200))
+	if got.DNS != legacy.DNS {
+		t.Fatal("admin cannot read the legacy resolver")
+	}
+	f.call(t, "GET", "rules/preview?format=singbox", "", 200)
+	clash := f.call(t, "GET", "rules/preview?format=clash", "", 200)
+	if !strings.Contains(clash.Body.String(), legacy.DNS.Remote) {
+		t.Fatal("upgrade changed the legacy Clash resolver")
+	}
+	got.DNS.Remote = "https://[2001:db8::1]:8443/profile%3Fwork/dns-query"
+	body, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := decodeResult[db.RulesSettings](t, f.call(t, "PUT", "rules", string(body), 200))
+	if saved.DNS != got.DNS {
+		t.Fatal("a query-free replacement should preserve the escaped path and port")
+	}
+}
+
 func TestSubscriptionAutoGroupSetting(t *testing.T) {
 	f, store, commits, _ := newSubscriptionAPI(t)
 	f.write(t, "POST", "users", `{"name":"alice"}`, 201)
