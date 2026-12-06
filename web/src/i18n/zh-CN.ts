@@ -310,8 +310,17 @@ export const zhCN = {
     empty: '暂无日志。服务产生日志后会自动显示。',
     unavailable: '当前环境无法读取 sing-box 日志，请在 Linux 服务器上查看。',
   },
+  host: {
+    title: '主机检查（只读）',
+    hint: '这里只读取系统状态，不会修改服务器。需要加固时在 VPS 上运行 boxpanel system harden；安装时加 --harden 可一并完成。',
+    unsupported: '开发环境或非 Linux 系统不提供主机检查。',
+    readonly: '检查结果来自本机 /proc、sshd -T 和服务状态。按提示在服务器终端执行命令即可加固，面板不会远程执行。',
+    port: 'SSH 端口', password: '密码登录', rootLogin: 'root 登录', keys: '公钥账号',
+    allowed: '允许', closed: '已关闭',
+    levels: { ok: '已加固', warn: '建议处理', error: '存在风险' },
+  },
   settings: {
-    tabs: { panel: '面板', subscription: '订阅', notifications: '通知通道', backup: '备份与迁移' },
+    tabs: { panel: '面板', host: '主机', subscription: '订阅', notifications: '通知通道', backup: '备份与迁移' },
     panel: '面板地址', panelName: '面板名称',
     publicHost: '本机与订阅地址', hostHint: '填写域名或裸 IP，不含协议、端口和路径。可信证书模式下变更地址会自动重新签发，请先确认新地址指向本机并放行 TCP 80。',
     port: '面板端口', webPath: '面板路径', subPath: '订阅路径', pathHint: '路径仅含小写字母和数字，不带斜杠；面板路径可留空。',

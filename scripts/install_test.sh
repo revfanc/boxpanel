@@ -581,12 +581,40 @@ test_migration_parameters() {
     [[ ! -s $FIXTURE/calls ]] || fail 'invalid migration flags ran external operations'
 }
 
+test_harden() {
+    run_install install --non-interactive --harden
+    contains "$FIXTURE/calls" 'system harden'
+    absent "$FIXTURE/calls" 'system harden --ssh'
+    contains "$FIXTURE/output" 'boxpanel 安装完成'
+    local before
+    before=$(grep -c 'system harden' "$FIXTURE/calls")
+    run_install install --non-interactive --harden
+    [[ $(grep -c 'system harden' "$FIXTURE/calls") == "$before" ]] || fail 'repeat hardening'
+}
+
+test_harden_ssh() {
+    export FAIL_CLI='system harden --ssh'
+    run_install install --non-interactive --harden-ssh
+    unset FAIL_CLI
+    contains "$FIXTURE/calls" 'system harden'
+    contains "$FIXTURE/calls" 'system harden --ssh'
+    contains "$FIXTURE/output" 'SSH 加固未生效'
+}
+
+test_harden_scope() {
+    reject update --harden
+    contains "$FIXTURE/output" '仅用于 install'
+    reject update --harden-ssh
+    reject uninstall --harden --yes
+    absent "$FIXTURE/calls" 'cli '
+}
+
 if [[ ${1:-} == --case ]]; then
     fixture
     "test_$2"
     exit 0
 fi
-for scenario in join_install join_dry_run update_agent restore_install restore_failure migration_install migration_failure_cleanup migration_interrupted migration_parameters nft_dependency update_nft_dependency install resume update uninstall rejections download_safety optional_bbr_and_lock flock_lock piped_entry package_locks apt_install_lock package_lock_timeout dnf_locks dnf_lock_timeout package_permission_error package_nonlock_error; do
+for scenario in join_install join_dry_run update_agent restore_install restore_failure migration_install migration_failure_cleanup migration_interrupted migration_parameters nft_dependency update_nft_dependency install resume update uninstall rejections download_safety optional_bbr_and_lock flock_lock piped_entry package_locks apt_install_lock package_lock_timeout dnf_locks dnf_lock_timeout package_permission_error package_nonlock_error harden harden_ssh harden_scope; do
     # A separate bash process preserves errexit in the installer under test.
     output=$(mktemp)
     if bash "$0" --case "$scenario" >"$output" 2>&1; then

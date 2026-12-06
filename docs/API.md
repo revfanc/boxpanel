@@ -125,11 +125,22 @@ CSRF、8 KiB 严格 JSON 和统一错误契约。GET 支持 HEAD。前端不再�
   "firewall": { "type": "ufw", "active": true },
   "singbox": { "installed": true, "version": "1.12.x", "running": true },
   "ports": [ { "port": 443, "proto": "tcp", "free": true } ],
-  "items": [ { "id": "bbr", "level": "warn", "title": "未开启 BBR", "hint": "建议开启以提升速度", "action": "enable_bbr" } ]
+  "items": [ { "id": "bbr", "level": "warn", "title": "未开启 BBR", "hint": "建议开启以提升速度", "action": "enable_bbr" } ],
+  "hardening": {
+    "supported": true,
+    "ssh": { "port": 22, "password_auth": false, "root_login": "prohibit-password", "pubkey_auth": true, "key_users": 1 },
+    "items": [ { "id": "harden_ssh_password", "level": "ok", "title": "SSH 已关闭密码登录", "hint": "当前 SSH 端口 22 只接受密钥认证。" } ]
+  }
 }
 ```
 
 `items` 是前端直接渲染的检查清单，`level`: `ok | warn | error`。
+
+`hardening` 是只读主机加固审计（`boxpanel system harden` 的检查部分），独立于上面的
+`items`，因此引导页只展示安装必需项。`ssh` 取自 `sshd -T` 的**生效值**（不是文件内容），
+`items` 覆盖 SSH 密码登录/root 登录/公钥账号、自动安全更新、时间同步、journald 持久化、
+内核加固参数、fail2ban 与面板单元沙箱。非 Linux 或 `--dev` 时 `supported=false`，
+只有一个提示项；旧客户端忽略该字段即可。该接口不修改任何系统设置。
 
 ### T1.3 已实现的系统接口与返回约定
 

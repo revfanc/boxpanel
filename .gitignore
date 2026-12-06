@@ -13,6 +13,7 @@ web/dist/*
 *.tsbuildinfo
 
 # Misc
+.workbuddy/
 .DS_Store
 .env
 .env.*

@@ -23,6 +23,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/app"
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/firewall"
+	"github.com/revfanc/boxpanel/internal/harden"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
@@ -32,6 +33,59 @@ type systemDependencies struct {
 	opener app.PortOpener
 	bbr    func(context.Context) (sysinfo.BBR, error)
 	apply  singbox.ApplyOptions
+	harden func(context.Context, bool) harden.Result
+}
+
+// runHarden applies the optional host hardening set. Steps are idempotent and
+// report per-item results, so a partially supported kernel or container never
+// aborts the whole run.
+func runHarden(ctx context.Context, args []string, deps systemDependencies, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("system harden", flag.ContinueOnError)
+	flags.SetOutput(stdout)
+	ssh := flags.Bool("ssh", false, "同时关闭 SSH 密码登录（需要已配置公钥）")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(stderr, "请运行 boxpanel system harden --help 检查参数。")
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "请运行 boxpanel system harden --help 检查参数。")
+		return 2
+	}
+	if deps.os != "linux" {
+		fmt.Fprintln(stderr, "主机加固需要 Linux/systemd；请在 VPS 上重试。")
+		return 1
+	}
+	if deps.harden == nil {
+		service := harden.New(harden.Options{OS: deps.os})
+		deps.harden = func(ctx context.Context, ssh bool) harden.Result {
+			if ssh {
+				return service.ApplySSH(ctx)
+			}
+			return service.Apply(ctx)
+		}
+	}
+	result := deps.harden(ctx, *ssh)
+	failed := false
+	for _, current := range result.Items {
+		label := "完成"
+		switch current.Level {
+		case harden.LevelWarn:
+			label = "注意"
+		case harden.LevelError:
+			label = "失败"
+			failed = true
+		}
+		fmt.Fprintf(stdout, "[%s] %s\n       %s\n", label, current.Title, current.Hint)
+	}
+	if failed {
+		fmt.Fprintln(stderr, "主机加固未全部完成；按上面的提示修复后可重复运行同一命令，所有步骤都可以安全重跑。")
+		return 1
+	}
+	fmt.Fprintln(stdout, "主机加固完成。命令可重复执行；删除对应的 drop-in 文件即可撤销单项设置。")
+	return 0
 }
 
 func runSystem(args []string, stdout, stderr io.Writer) int {
@@ -42,13 +96,19 @@ func runSystem(args []string, stdout, stderr io.Writer) int {
 
 func systemCommand(ctx context.Context, args []string, deps systemDependencies, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "Usage: boxpanel system firewall-open|firewall-cleanup|exit-guard|bbr|ready [path options]\nfirewall-cleanup requires both managed services to be stopped. exit-guard is used by systemd before starting sing-box. ready probes local HTTPS using the installed certificate.")
+		fmt.Fprintln(stdout, "Usage: boxpanel system firewall-open|firewall-cleanup|exit-guard|bbr|ready|harden [--ssh] [path options]\nfirewall-cleanup requires both managed services to be stopped. exit-guard is used by systemd before starting sing-box. ready probes local HTTPS using the installed certificate. harden applies optional host hardening; --ssh also closes password login and requires an existing authorized key.")
 		return 0
 	}
 	command := args[0]
-	if command != "firewall-open" && command != "firewall-cleanup" && command != "bbr" && command != "ready" && command != "exit-guard" {
+	if command != "firewall-open" && command != "firewall-cleanup" && command != "bbr" && command != "ready" && command != "exit-guard" && command != "harden" {
 		fmt.Fprintln(stderr, "未知系统命令；请运行 boxpanel system --help。")
 		return 2
+	}
+	if command == "harden" {
+		if deps.os == "" {
+			deps.os = runtime.GOOS
+		}
+		return runHarden(ctx, args[1:], deps, stdout, stderr)
 	}
 	flags := flag.NewFlagSet("system "+command, flag.ContinueOnError)
 	flags.SetOutput(stdout)

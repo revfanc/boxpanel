@@ -152,3 +152,14 @@ it('keeps a combined host and listener change dialog open until the user chooses
   await user.click(go)
   expect(visit).toHaveBeenCalledWith(panelURL)
 })
+
+it('renders the read-only host check without writing anything', async () => {
+  const fetch = mockAPI()
+  const { user } = mountPage(<SettingsPage />)
+  await user.click(await screen.findByRole('tab', { name: t.settings.tabs.host }))
+  expect(await screen.findByText(t.host.title)).toBeVisible()
+  expect(await screen.findByText(/SSH 已关闭密码登录/)).toBeVisible()
+  expect(screen.getByText(t.host.port)).toBeVisible()
+  expect(fetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: t.common.refresh }))
+})

@@ -79,6 +79,7 @@ internal/
   acme/                       # 面板 ACME 签发、续期与 TLS 热替换
   alerts/                     # 网卡计费、告警事件与通知投递
   sysinfo/                    # 环境自检、BBR、公网 IP 探测、端口占用
+  harden/                     # 可选主机加固：审计（只读）与 drop-in 写入
   firewall/                   # ufw / firewalld / nftables / iptables 适配
 web/                          # Vite + React 前端；web/embed.go 内嵌 dist
 scripts/install.sh            # 一键安装/升级/卸载

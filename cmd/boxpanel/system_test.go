@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/revfanc/boxpanel/internal/app"
+	"github.com/revfanc/boxpanel/internal/harden"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
 
@@ -59,7 +60,7 @@ func TestSystemCommands(t *testing.T) {
 	if code := systemCommand(ctx, []string{"bbr"}, deps, io.Discard, io.Discard); code != 1 || bbrCalls != 1 {
 		t.Fatal("non-Linux called host")
 	}
-	for _, args := range [][]string{{"--help"}, {"bbr", "--help"}, {"firewall-cleanup", "--help"}, {"ready", "--help"}} {
+	for _, args := range [][]string{{"--help"}, {"bbr", "--help"}, {"firewall-cleanup", "--help"}, {"ready", "--help"}, {"harden", "--help"}} {
 		if systemCommand(ctx, args, deps, io.Discard, io.Discard) != 0 {
 			t.Fatal(args)
 		}
@@ -68,6 +69,38 @@ func TestSystemCommands(t *testing.T) {
 		if systemCommand(ctx, args, deps, io.Discard, io.Discard) != 2 {
 			t.Fatal(args)
 		}
+	}
+}
+
+func TestSystemHardenReportsItems(t *testing.T) {
+	clearEnvironment(t)
+	ctx := context.Background()
+	sshSeen := false
+	deps := systemDependencies{os: "linux", harden: func(_ context.Context, ssh bool) harden.Result {
+		sshSeen = ssh
+		return harden.Result{Items: []harden.Item{{ID: "harden_clock", Level: harden.LevelOK, Title: "已开启系统时间同步", Hint: "保持 NTP"}}}
+	}}
+	var out bytes.Buffer
+	if code := systemCommand(ctx, []string{"harden"}, deps, &out, io.Discard); code != 0 || sshSeen || !strings.Contains(out.String(), "已开启系统时间同步") {
+		t.Fatal(code, sshSeen, out.String())
+	}
+	out.Reset()
+	if code := systemCommand(ctx, []string{"harden", "--ssh"}, deps, &out, io.Discard); code != 0 || !sshSeen {
+		t.Fatal(code, sshSeen)
+	}
+	deps.harden = func(context.Context, bool) harden.Result {
+		return harden.Result{Items: []harden.Item{{ID: "harden_updates", Level: harden.LevelError, Title: "安装自动安全更新失败", Hint: "检查软件源"}}}
+	}
+	var errOut bytes.Buffer
+	if code := systemCommand(ctx, []string{"harden"}, deps, io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "可重复运行") {
+		t.Fatal(code, errOut.String())
+	}
+	deps.os = "darwin"
+	if code := systemCommand(ctx, []string{"harden"}, deps, io.Discard, io.Discard); code != 1 {
+		t.Fatal("non-Linux must refuse hardening")
+	}
+	if code := systemCommand(ctx, []string{"harden", "extra"}, deps, io.Discard, io.Discard); code != 2 {
+		t.Fatal("extra arguments must be rejected")
 	}
 }
 

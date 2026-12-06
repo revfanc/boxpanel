@@ -24,7 +24,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/revfanc/boxpanel/main/script
 ## 2. `scripts/install.sh` 行为
 
 子命令：`install`（默认）、`update`、`uninstall`；选项 `--non-interactive`、
-`--version <tag>`、`--port <n>`、`--yes`、`--purge`、`--dry-run`、`--help`。
+`--version <tag>`、`--port <n>`、`--harden`、`--harden-ssh`、`--yes`、`--purge`、`--dry-run`、`--help`。
 
 install 流程：
 
@@ -39,6 +39,9 @@ install 流程：
 7. 调用 `boxpanel apply` 完成首次配置校验/生效，再调用 `boxpanel system firewall-open`，
    enable 两个单元并 restart 面板；同时确认服务 active 与本机 HTTPS 就绪。
 8. 询问是否开启 BBR（非交互模式默认开启），输出 §1 的信息。
+9. 仅当显式传入 `--harden` 时，调用 `boxpanel system harden` 做可选主机加固；`--harden-ssh`
+   在加固后额外关闭 SSH 密码登录，交互模式下先二次确认。加固失败不会中断安装，
+   也不会影响已就绪的面板，只需按输出提示（或面板「设置 → 主机」的只读检查）重试。
 
 update：主控缺少 nft 时先补齐系统依赖，然后下载新版 boxpanel → 校验 → 同目录原子替换 → `systemctl restart boxpanel` → 检查就绪。
 主控检查本机 HTTPS，节点检查受管内核，节点升级跳过系统依赖安装。
@@ -129,6 +132,7 @@ shellcheck scripts/*.sh
 | `boxpanel system exit-guard` | systemd 启动 sing-box 前，从当前配置恢复出口端口的 nftables 公网源地址保护 |
 | `boxpanel system bbr` | 复用 sysinfo.EnableBBR，不在 shell 写 sysctl |
 | `boxpanel system ready` | 验证本机 HTTPS 认证接口已就绪，用于安装/更新存活检查 |
+| `boxpanel system harden [--ssh]` | 可选主机加固：自动安全更新、NTP、journald 持久化、sysctl 加固项、fail2ban；`--ssh` 在确认已有公钥后关闭密码登录 |
 
 T6.1 的 `system` 子命令支持已有数据/证书/内核路径参数，仅在 Linux 下工作，无开发 mock 成功。
 `firewall-open` 在触碰防火墙前提交 `settings.panel_firewall_ports`（整数数组、去重），
@@ -137,6 +141,30 @@ T6.1 的 `system` 子命令支持已有数据/证书/内核路径参数，仅在
 `firewall-cleanup` 复用 Apply 的进程锁/flock、DB 快照及 Firewall.Sync，合并 applied_firewall、
 未完成 `.pending` 的前后计划和 panel_firewall_ports，目标为空；运行中服务、损坏恢复记录或
 检测失败时拒绝清理。不重启来恢复 pending，不写 sing-box JSON，不删除恢复材料；重装后 Apply 可恢复。
+
+### T10.2 可选主机加固
+
+加固默认**不执行**：安装时加 `--harden`，或在服务器上运行 `boxpanel system harden`；
+已有的面板可在「设置 → 主机」看到只读检查结果与下一步命令。所有改动都写 drop-in，
+不修改发行版主配置，删除对应文件即可撤销，重复执行安全：
+
+| 项目 | 写入位置 | 说明 |
+|---|---|---|
+| 自动安全更新 | `/etc/apt/apt.conf.d/20auto-upgrades`（apt）或 `dnf-automatic.timer`（RPM） | 只装安全补丁，不自动重启 |
+| 时间同步 | `timedatectl set-ntp true`，失败时回退 `chronyd` | Reality/TLS 握手与证书校验依赖准确时间 |
+| 日志持久化 | `/etc/systemd/journald.conf.d/50-boxpanel.conf` | `Storage=persistent`，上限 512M |
+| 内核加固 | `/etc/sysctl.d/60-boxpanel-hardening.conf` | dmesg/kptr/ptrace/链接保护/syncookies；**不改转发与路由** |
+| fail2ban | `/etc/fail2ban/jail.d/boxpanel.local` | sshd 连续 5 次失败封禁 1 小时 |
+
+`--ssh` 单独处理 SSH，并在动手前做前置校验：至少一个登录账号已有 `authorized_keys`，
+否则直接拒绝；`/etc/ssh/sshd_config` 必须已 `Include /etc/ssh/sshd_config.d/*.conf`，
+否则同样拒绝（面板不会改主配置）。写入后先 `sshd -t` 校验，再用 `sshd -T` 复核
+`PasswordAuthentication` 是否真的变成 `no`，最后 `systemctl reload sshd|ssh`；
+任一步失败都删除 drop-in 并保留原有登录方式。
+
+不做的事：不改 SSH 端口、不动云安全组、不启用主机防火墙（避免与出口转发规则冲突）。
+面板侧只读：`GET /system/check` 的 `hardening` 字段来自本机 `/proc`、`sshd -T` 与服务状态，
+面板不会远程执行加固命令。
 
 ### T6.4 地址修复与证书信息
 
