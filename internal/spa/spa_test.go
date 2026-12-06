@@ -1,6 +1,9 @@
 package spa_test
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -211,6 +214,67 @@ func TestRuntimeEscaping(t *testing.T) {
 	}
 	if value.Base != "/panel" || value.Version != version {
 		t.Fatalf("runtime values changed: %+v", value)
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	h := newHandler(t, spa.Options{WebPath: "panel", Version: "v1.0.5"})
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest("GET", "/panel/users/3", nil))
+	response := rr.Result()
+	for name, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+	} {
+		if got := response.Header.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if got := response.Header.Get("Permissions-Policy"); !strings.Contains(got, "camera=()") {
+		t.Errorf("Permissions-Policy = %q", got)
+	}
+	csp := response.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "object-src 'none'") {
+		t.Fatalf("CSP = %q", csp)
+	}
+	if strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Fatal("inline scripts must be allowed by hash, not unsafe-inline")
+	}
+	// The hash must match the injected script exactly, otherwise the panel
+	// silently fails to boot in the browser.
+	body := rr.Body.String()
+	_, afterStart, ok := strings.Cut(body, "<script>")
+	if !ok {
+		t.Fatalf("missing inline runtime script: %s", body)
+	}
+	script, _, ok := strings.Cut(afterStart, "</script>")
+	if !ok {
+		t.Fatalf("unterminated inline runtime script: %s", body)
+	}
+	sum := sha256.Sum256([]byte(script))
+	hash := "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+	if !strings.Contains(csp, "'"+hash+"'") {
+		t.Fatalf("CSP does not allow the injected script hash %s: %s", hash, csp)
+	}
+	if response.Header.Get("Strict-Transport-Security") != "" {
+		t.Fatal("HSTS must not be sent over plain HTTP or with a fallback certificate")
+	}
+
+	// HSTS is only safe once a trusted certificate is actually served.
+	trusted := newHandler(t, spa.Options{Version: "v1.0.5", HSTS: func() bool { return true }})
+	request := httptest.NewRequest("GET", "/", nil)
+	request.TLS = &tls.ConnectionState{}
+	recorder := httptest.NewRecorder()
+	trusted.ServeHTTP(recorder, request)
+	if got := recorder.Header().Get("Strict-Transport-Security"); got != "max-age=31536000" {
+		t.Fatalf("HSTS = %q", got)
+	}
+	fallback := newHandler(t, spa.Options{Version: "v1.0.5", HSTS: func() bool { return false }})
+	recorder = httptest.NewRecorder()
+	fallback.ServeHTTP(recorder, request)
+	if got := recorder.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("HSTS sent with fallback certificate: %q", got)
 	}
 }
 

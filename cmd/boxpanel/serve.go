@@ -310,7 +310,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 			RealityLookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
 				return net.DefaultResolver.LookupNetIP(ctx, "ip", name)
 			}})
-		spaHandler, err := spa.New(web.Assets, spa.Options{WebPath: settings.WebPath, Version: version, API: api})
+		spaHandler, err := spa.New(web.Assets, spa.Options{WebPath: settings.WebPath, Version: version, API: api, HSTS: certificates.ServesTrustedCertificate})
 		if err != nil {
 			return nil, fmt.Errorf("prepare HTTP server: %w", err)
 		}

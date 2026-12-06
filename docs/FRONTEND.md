@@ -26,6 +26,20 @@
 
 `<base>` 保证深链接（如 `/{web_path}/users/3`）刷新时 `./assets/*.js` 仍解析到正确位置。
 
+安全响应头：
+
+- 所有 SPA 响应（含 `index.html`、静态文件、API 404）带 `Content-Security-Policy`、
+  `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`
+  和 `Permissions-Policy`。CSP 为同源策略：`default-src 'self'`、`script-src 'self' '<内联脚本哈希>'`、
+  `style-src 'self' 'unsafe-inline'`（shadcn 的 style 属性）、`img-src 'self' data:`、
+  `font-src 'self' data:`、`object-src 'none'`、`base-uri 'self'`、`form-action 'self'`、
+  `frame-ancestors 'none'`。
+- 注入的运行时脚本是唯一的 inline script，`spa.New` 对它的完整文本算 `sha256-` 哈希并写入 CSP，
+  所以**不启用** `script-src 'unsafe-inline'`。改动注入文本（空格也算）会自动重算哈希；
+  不要再引入其他内联脚本，否则会被浏览器拦截。
+- `Strict-Transport-Security` 只在请求经 TLS 且当前服务的证书由 ACME 签发时发送；
+  自签回退证书期间不发送，否则浏览器会拒绝证书警告、把运维锁在面板外。
+
 T0.2 补充边界约定：
 
 - `web_path` 为不带斜杠的非空 `[a-z0-9]+`，或空字符串（挂在根目录）；12 位随机值在 T1.2 初始化时生成。

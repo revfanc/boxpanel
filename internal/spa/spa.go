@@ -3,6 +3,8 @@ package spa
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,10 @@ type Options struct {
 	// It must return JSON for unmatched routes. If nil, all API requests get
 	// the default JSON 404 without falling back to the frontend.
 	API http.Handler
+	// HSTS reports whether the certificate currently served is trusted. Sending
+	// Strict-Transport-Security while the self-signed fallback is active would
+	// make browsers refuse the certificate warning and lock the operator out.
+	HSTS func() bool
 }
 
 type handler struct {
@@ -30,6 +36,8 @@ type handler struct {
 	base   string
 	index  []byte
 	api    http.Handler
+	csp    string
+	hsts   func() bool
 }
 
 // ValidateWebPath accepts one lowercase alphanumeric segment, or an empty
@@ -66,8 +74,16 @@ func New(assets fs.FS, opts Options) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode frontend runtime: %w", err)
 	}
+	// The runtime injection is the only inline script, so its hash replaces
+	// 'unsafe-inline' in the policy. Keep the text and the hash in sync: any
+	// whitespace change invalidates the hash and the panel would not boot.
+	script := "window.__BOXPANEL__=" + string(runtime)
+	sum := sha256.Sum256([]byte(script))
+	csp := "default-src 'self'; script-src 'self' 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; " +
+		"object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 	injection := `<base href="` + html.EscapeString(base+"/") + `">` + "\n" +
-		`<script>window.__BOXPANEL__=` + string(runtime) + `</script>`
+		`<script>` + script + `</script>`
 	api := opts.API
 	if api == nil {
 		api = http.HandlerFunc(apiNotFound)
@@ -75,15 +91,22 @@ func New(assets fs.FS, opts Options) (http.Handler, error) {
 	if base != "" {
 		api = http.StripPrefix(base, api)
 	}
+	hsts := opts.HSTS
+	if hsts == nil {
+		hsts = func() bool { return false }
+	}
 	return &handler{
 		assets: assets,
 		base:   base,
 		index:  bytes.Replace(index, []byte(injectionMarker), []byte(injection), 1),
 		api:    api,
+		csp:    csp,
+		hsts:   hsts,
 	}, nil
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.setHeaders(w, r)
 	if r.URL.Path != h.base && !strings.HasPrefix(r.URL.Path, h.base+"/") {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -138,6 +161,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.serveIndex(w, r)
+}
+
+// setHeaders applies the panel's own security policy. The frontend only loads
+// same-origin assets, so no third-party origin has to be allowed.
+func (h *handler) setHeaders(w http.ResponseWriter, r *http.Request) {
+	header := w.Header()
+	header.Set("Content-Security-Policy", h.csp)
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("X-Frame-Options", "DENY")
+	header.Set("Referrer-Policy", "no-referrer")
+	header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+	if r.TLS != nil && h.hsts() {
+		header.Set("Strict-Transport-Security", "max-age=31536000")
+	}
 }
 
 func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request) {

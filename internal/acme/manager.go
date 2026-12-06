@@ -328,6 +328,15 @@ func (m *Manager) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	return pair, nil
 }
 
+// ServesTrustedCertificate reports whether the certificate currently served was
+// issued through ACME. HSTS must stay off while the self-signed fallback is in
+// use: browsers cannot bypass a certificate warning once HSTS is cached.
+func (m *Manager) ServesTrustedCertificate() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state.Type == "acme"
+}
+
 func (m *Manager) Status(ctx context.Context) (Status, error) {
 	m.mu.Lock()
 	status := m.state.Status
