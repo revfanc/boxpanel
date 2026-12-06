@@ -113,6 +113,7 @@ type routeConfig struct {
 
 type routeRule struct {
 	RuleSet     []string    `json:"rule_set,omitempty"`
+	Network     []string    `json:"network,omitempty"`
 	AuthUser    []string    `json:"auth_user,omitempty"`
 	Outbound    string      `json:"outbound,omitempty"`
 	Protocol    string      `json:"protocol,omitempty"`

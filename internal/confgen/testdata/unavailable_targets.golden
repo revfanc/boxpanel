@@ -171,6 +171,28 @@
         ]
       },
       {
+        "action": "reject",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "domain": [
+              "media.example.org"
+            ]
+          },
+          {
+            "network": [
+              "udp"
+            ]
+          }
+        ]
+      },
+      {
         "outbound": "bp-meter-6",
         "action": "route",
         "type": "logical",
@@ -224,6 +246,28 @@
           {
             "inbound": [
               "vless-reality-443"
+            ]
+          }
+        ]
+      },
+      {
+        "action": "reject",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "hy2-8443"
+            ]
+          },
+          {
+            "domain": [
+              "media.example.org"
+            ]
+          },
+          {
+            "network": [
+              "udp"
             ]
           }
         ]

@@ -658,7 +658,7 @@ Linux root+nft+ip+unshare 在私有 network namespace 做真实双栈 TCP/UDP �
 初始域名快照取自 [MetaCubeX/meta-rules-dat 的规则数据](https://github.com/MetaCubeX/meta-rules-dat/blob/2dde1a519985f7822ed291c498f31e52a4621851/geo/geosite/category-ai-%21cn.list)。语音 IP 快照保留上游 JSON 的 `creationTime`。
 
 [MetaCubeX AI 域名源](https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-%21cn.list) · [OpenAI 语音目的地址](https://openai.com/chatgpt-voice.json) · [OpenAI 官方网络说明](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
-`ordered_routes`、`managed_route`、`probe_down_block`、`probe_down_direct` golden 覆盖规则顺序和标记，用锁定版 `sing-box check` 校验。
+`ordered_routes`、`managed_route`、`probe_down_block`、`probe_down_direct` golden 覆盖规则顺序和标记，用锁定版 `sing-box check` 校验。`external_http`、`external_https`、`unavailable_targets` 额外覆盖只转发 TCP 的出口前面的 UDP 拦截规则。
 `TestExitLoopback` 为同一域名在入口和出口配置不同的 DNS 答案，在回环网络验证 TCP 和 UDP 使用哪一端的解析结果，并检查私有目标拦截。
 
 ### 流媒体出口规则
@@ -674,6 +674,8 @@ IP 分流使用 RIPE RIS 观察到的 BGP 起源前缀。Netflix 使用 Open Con
 选择外部代理时，入口按同一分流规则、用户计量标记和故障策略生成出站。SOCKS5 使用 `type: socks`、`version: "5"`。HTTP 使用 `type: http` 和 CONNECT。HTTPS 另设 `tls.enabled`、`tls.server_name` 并验证代理证书。按配置传入用户名和密码。外部代理只配置出站，无需分配内部监听端口。
 
 HTTP 和 HTTPS 出口只转发 TCP。SOCKS5 的 UDP 取决于上游是否支持 UDP ASSOCIATE。「测试连接」由主控本机通过代理发起 HTTPS 请求，只验证 TCP、认证及这次请求实际使用的出口 IP。配置生效后的定时探测继续使用内核专用出站。域名由上游代理解析，代理端的目标地址访问控制由提供商管理。
+
+分流到 HTTP 或 HTTPS 出口时，生成的规则在同样的入站（及计量模式的用户）条件下追加一条 `network: ["udp"]` 的 `reject`，位置在该出站的 `route` 规则之前。内核无法用这类出口拨号 UDP，若不拦截，每个 UDP 包都会产生一条 `UDP is not supported by outbound` 错误，客户端还要等失败才回退。显式 `reject` 让客户端立即改走 TCP，日志保持干净。SOCKS5 与托管 Shadowsocks 出站声明支持 UDP，不加这条规则。
 
 [sing-box 1.14.4 SOCKS 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/socks.md) · [HTTP 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/http.md)
 

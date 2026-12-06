@@ -909,6 +909,7 @@ T7.1 的 Clash `/connections` 快照在真机 20 MB 下载中只计到约 26%，
   - 仅匹配的流量走 X，其余直连：`{"default":"direct","rules":[{"match":…,"target":X}]}`
 - 「高级规则」默认折叠，允许按顺序把不同匹配条件分给不同目标。规则上限 32 条，首次命中，匹配字段同 T9.8（`presets`、`domains`、`domain_suffixes`）。
 - `failure` 是入站的故障策略，默认 `block`：所选目标不可用时，命中它的流量阻断或回退本机直连。
+- 外部 `http`、`https` 代理只转发 TCP。命中这类目标的 UDP 由生成的规则直接 `reject`，客户端随即回退 TCP，不再由内核逐个包报错（见 CONFIG「外部代理出站」）。
 - 策略为空等于全部直连。
 
 ### 链路实例

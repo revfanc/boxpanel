@@ -163,6 +163,14 @@ func (o Instance) Validate() error {
 	return nil
 }
 
+// ForwardsUDP reports whether the generated outbound can carry UDP at all.
+// HTTP and HTTPS proxies tunnel TCP only, so sing-box rejects every UDP flow
+// routed there; managed links use Shadowsocks and SOCKS5 is left to the
+// upstream to accept or refuse.
+func (o Instance) ForwardsUDP() bool {
+	return o.External == nil || o.External.Type == "socks5"
+}
+
 func validateEndpoint(address string, port int, password string) error {
 	ip, err := netip.ParseAddr(address)
 	if err != nil || !ip.IsValid() || ip.Zone() != "" || ip.Is4In6() || ip.IsUnspecified() || ip.IsMulticast() {
