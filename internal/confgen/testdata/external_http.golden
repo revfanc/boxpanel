@@ -90,6 +90,28 @@
         ]
       },
       {
+        "action": "reject",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "auth_user": [
+              "alice"
+            ]
+          },
+          {
+            "network": [
+              "udp"
+            ]
+          }
+        ]
+      },
+      {
         "outbound": "bp-route-p:71-u1",
         "action": "route",
         "type": "logical",

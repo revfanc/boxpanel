@@ -88,6 +88,15 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 				cfg.Route.Rules = append(cfg.Route.Rules, base)
 				continue
 			}
+			if out != nil && !out.ForwardsUDP() {
+				// A TCP-only exit cannot dial UDP at all; rejecting here keeps
+				// one kernel error per packet out of the log and tells clients
+				// to fall back to TCP immediately.
+				udp := base
+				udp.Action = "reject"
+				udp.Rules = append(slices.Clone(parts), routeRule{Network: []string{"udp"}})
+				cfg.Route.Rules = append(cfg.Route.Rules, udp)
+			}
 			if out == nil {
 				resolve := base
 				resolve.Action, resolve.Server = "resolve", "dns-local"

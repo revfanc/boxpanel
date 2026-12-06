@@ -115,6 +115,15 @@ func addInboundUserRoutes(cfg *config, routes []inboundRoute, user User, mark ui
 		match.Rules = append(slices.Clone(match.Rules), routeRule{AuthUser: []string{user.Name}})
 		if out := route.outbound; out != nil {
 			tag := "bp-route-" + string(out.Target) + "-u" + strconv.FormatInt(user.ID, 10)
+			if !out.ForwardsUDP() {
+				// HTTP(S) exits only tunnel TCP; rejecting UDP for the same
+				// match avoids one kernel error per packet and lets clients
+				// fall back to TCP.
+				udp := match
+				udp.Rules = append(slices.Clone(match.Rules), routeRule{Network: []string{"udp"}})
+				udp.Action, udp.Outbound = "reject", ""
+				cfg.Route.Rules = append(cfg.Route.Rules, udp)
+			}
 			if !emitted[out.Target] {
 				cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
 				emitted[out.Target] = true
