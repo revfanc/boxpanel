@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -181,17 +182,70 @@ type UnitPaths struct {
 	Database      string
 	CertFile      string
 	KeyFile       string
+	// UnitDir defaults to DefaultUnitDir. The panel rewrites these unit files
+	// during node installation, so it must stay writable inside its sandbox.
+	UnitDir string
+}
+
+// absoluteSystemdPath accepts POSIX paths (the only form systemd sees) and, on
+// a Windows development host, native paths used by tests.
+func absoluteSystemdPath(value string) bool {
+	return path.IsAbs(value) || filepath.IsAbs(value)
+}
+
+// parentDir and cleanSystemdPath follow the convention of the input: runtime
+// paths are POSIX, while the test suite on Windows passes native temp paths.
+func parentDir(value string) string {
+	if path.IsAbs(value) {
+		return path.Dir(value)
+	}
+	return filepath.Dir(value)
+}
+
+func cleanSystemdPath(value string) string {
+	if path.IsAbs(value) {
+		return path.Clean(value)
+	}
+	return filepath.Clean(value)
+}
+
+// outsideHome reports whether a systemd ProtectHome=yes sandbox can still see
+// every path. Custom --data-dir installs may legitimately live under /home or
+// /root; overmounting those directories would break them.
+func outsideHome(paths []string) bool {
+	for _, value := range paths {
+		clean := cleanSystemdPath(value)
+		if clean == "/root" || strings.HasPrefix(clean, "/root/") ||
+			clean == "/home" || strings.HasPrefix(clean, "/home/") ||
+			strings.HasPrefix(clean, "/run/user/") {
+			return false
+		}
+	}
+	return true
 }
 
 // GenerateUnits is pure. Installation/enabling belongs to its caller; neither
 // template creates a configuration or starts a service without one.
 func GenerateUnits(paths UnitPaths) (map[string][]byte, error) {
+	escape := func(value string) string {
+		return strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$").Replace(value)
+	}
+	valid := func(value string) bool {
+		return path.IsAbs(value) && !strings.ContainsAny(value, "\x00\r\n\t")
+	}
 	quote := func(value string) (string, error) {
-		if !filepath.IsAbs(value) || strings.ContainsAny(value, "\x00\r\n\t") {
+		if !valid(value) {
 			return "", fmt.Errorf("systemd paths must be absolute and contain no control characters")
 		}
-		value = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$").Replace(value)
-		return "\"" + value + "\"", nil
+		return "\"" + escape(value) + "\"", nil
+	}
+	// quoteWritable keeps the '-' prefix inside the quotes: systemd strips the
+	// prefix after unquoting, and "-"/path" would otherwise break on spaces.
+	quoteWritable := func(value string) (string, error) {
+		if !valid(value) {
+			return "", fmt.Errorf("systemd paths must be absolute and contain no control characters")
+		}
+		return "\"-" + escape(value) + "\"", nil
 	}
 	values := make([]string, 6)
 	for index, path := range []string{paths.PanelBinary, paths.Binary, paths.Config, paths.Database, paths.CertFile, paths.KeyFile} {
@@ -218,9 +272,50 @@ func GenerateUnits(paths UnitPaths) (map[string][]byte, error) {
 	}
 	core := fmt.Sprintf("%s run -c %s", values[1], values[2])
 	guard := fmt.Sprintf("ExecStartPre=%s system exit-guard --singbox-config %s\n", values[0], values[2])
+
+	// Both services keep root (the panel runs nft, systemctl and modprobe; the
+	// core needs CAP_NET_ADMIN), so a code-execution bug would otherwise own the
+	// whole machine. Everything the panel writes is enumerated below; the rest
+	// of /usr, /etc and /boot stays read-only. ProtectKernelTunables and
+	// ProtectKernelModules must stay off for the panel because it applies BBR
+	// through sysctl and modprobe.
+	unitDir := paths.UnitDir
+	if unitDir == "" {
+		unitDir = DefaultUnitDir
+	}
+	writable := []string{parentDir(paths.Database), parentDir(paths.Config), parentDir(paths.CertFile), parentDir(paths.KeyFile), parentDir(paths.PanelBinary), parentDir(paths.Binary), unitDir, "/etc/sysctl.d"}
+	if paths.DataDir != "" {
+		writable = append(writable, paths.DataDir)
+	}
+	seenDirs := make(map[string]bool, len(writable))
+	writablePaths := make([]string, 0, len(writable))
+	for _, dir := range writable {
+		clean := cleanSystemdPath(dir)
+		if seenDirs[clean] {
+			continue
+		}
+		seenDirs[clean] = true
+		// The '-' prefix tolerates paths that do not exist yet (for example
+		// /usr/local/share/boxpanel before the core is installed).
+		value, err := quoteWritable(clean)
+		if err != nil {
+			return nil, err
+		}
+		writablePaths = append(writablePaths, value)
+	}
+	panelSandbox := "NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=full\nReadWritePaths=" + strings.Join(writablePaths, " ") + "\n" +
+		"ProtectKernelLogs=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nRestrictRealtime=yes\nLockPersonality=yes\n"
+	if outsideHome(append(append([]string{}, writable...), paths.Config, paths.PanelBinary, paths.Binary)) {
+		panelSandbox += "ProtectHome=yes\n"
+	}
+	coreSandbox := "NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nRestrictRealtime=yes\nLockPersonality=yes\n"
+	if outsideHome([]string{paths.Config, paths.Binary, paths.CertFile, paths.KeyFile}) {
+		coreSandbox += "ProtectHome=yes\n"
+	}
+
 	template := "[Unit]\nDescription=%s\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=%s\nRestart=on-failure\nRestartSec=3\nLimitNOFILE=%d\n%s\n[Install]\nWantedBy=multi-user.target\n"
 	return map[string][]byte{
-		PanelUnit:   []byte(fmt.Sprintf(template, "boxpanel web panel", panel, 65535, "")),
-		SingboxUnit: []byte(fmt.Sprintf(template, "sing-box managed by boxpanel", core, 1048576, guard+"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW\nAmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW\n")),
+		PanelUnit:   []byte(fmt.Sprintf(template, "boxpanel web panel", panel, 65535, panelSandbox)),
+		SingboxUnit: []byte(fmt.Sprintf(template, "sing-box managed by boxpanel", core, 1048576, guard+"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW\nAmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW\n"+coreSandbox)),
 	}, nil
 }
