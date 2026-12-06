@@ -106,11 +106,14 @@ func New(assets fs.FS, opts Options) (http.Handler, error) {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.setHeaders(w, r)
 	if r.URL.Path != h.base && !strings.HasPrefix(r.URL.Path, h.base+"/") {
+		// Outside the panel mount: an empty 404. Leave it bare so it matches the
+		// subscription handler's 404s byte for byte (see subscription.Handler);
+		// adding headers here would reveal which paths belong to the panel.
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	h.setHeaders(w, r)
 	relative := strings.TrimPrefix(r.URL.Path, h.base+"/")
 	if relative == "api" || strings.HasPrefix(relative, "api/") {
 		h.api.ServeHTTP(w, r)
