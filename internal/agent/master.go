@@ -27,6 +27,15 @@ import (
 var ErrUnauthorized = errors.New("agent authentication failed")
 var ErrAgentUpgradeRequired = errors.New("节点版本过旧，请在主控的服务器页复制升级命令")
 
+// reconcileTimeout outlives one apply (12s) plus its rollback budget (12s), so
+// the applier decides when to give up instead of an arbitrary caller deadline.
+const reconcileTimeout = 30 * time.Second
+
+const (
+	reconcileMinRetry = 5 * time.Second
+	reconcileMaxRetry = time.Minute
+)
+
 type JoinToken struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
@@ -63,6 +72,7 @@ type Master struct {
 	nonceOrder         list.List
 	logMu              sync.Mutex
 	logs               map[int64]*logStream
+	reconcile          chan struct{}
 }
 
 func NewMaster(writer, reader *sql.DB, now func() time.Time) *Master {
@@ -73,7 +83,7 @@ func NewMaster(writer, reader *sql.DB, now func() time.Time) *Master {
 		now = time.Now
 	}
 	return &Master{writer: writer, reader: reader, now: now, Logger: slog.Default(), joins: make(map[string][]time.Time),
-		nonces: make(map[nonceKey]struct{}), logs: make(map[int64]*logStream)}
+		nonces: make(map[nonceKey]struct{}), logs: make(map[int64]*logStream), reconcile: make(chan struct{}, 1)}
 }
 
 func (m *Master) AllowJoin(peer string) (bool, int) {
@@ -437,10 +447,11 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	if err := tx.Commit(); err != nil {
 		return reply, fmt.Errorf("commit agent heartbeat: %w", err)
 	}
-	// A heartbeat may change protocol eligibility or retry a pending config change.
-	if err := m.reconcileExitState(ctx); err != nil {
-		return reply, err
-	}
+	// A heartbeat may change protocol eligibility or leave a pending config
+	// change behind, but it must never apply one: the node gives up after 10s
+	// while an apply needs up to 12s plus recovery, so applying here cancelled
+	// the work every time and turned the heartbeat into a 500.
+	m.signalReconcile()
 	if monitoring != nil && in.Protocol >= MinNodeProtocol {
 		reply.LogRequest = m.logRequest(identity.id)
 	}
@@ -519,16 +530,69 @@ func (m *Master) MarkOffline(ctx context.Context) error {
 	return nil
 }
 
-func (m *Master) reconcileExitState(ctx context.Context) error {
+// signalReconcile asks the background reconciler to apply pending exit-state
+// changes. It never blocks the caller: heartbeats keep their latency budget and
+// bursts of reports collapse into one pending signal.
+func (m *Master) signalReconcile() {
+	select {
+	case m.reconcile <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Master) reconcilePending(ctx context.Context) error {
 	var pending bool
 	if err := m.reader.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM exit_instance_state v JOIN exit_links l ON l.id=v.id WHERE v.reason<>l.unavailable)").Scan(&pending); err != nil || !pending {
 		return err
 	}
+	// An apply spends up to Singbox.ApplyTimeout and then the same budget
+	// recovering, so the caller has to outlive both instead of being cancelled
+	// part-way through with a half-applied core.
+	ctx, cancel := context.WithTimeout(ctx, reconcileTimeout)
+	defer cancel()
 	_, err := exitservice.Change(ctx, m.writer, exitservice.ReconcileState, m.ExitApplier)
 	return err
 }
 
+// runReconcile applies pending exit-state changes off the request path. Failures
+// back off instead of retrying on every heartbeat, which is what kept a broken
+// apply alive for minutes.
+func (m *Master) runReconcile(ctx context.Context, logger *slog.Logger) {
+	retry := reconcileMinRetry
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.reconcile:
+		}
+		if err := m.reconcilePending(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			logger.Warn("出口状态自动生效失败，将在后台重试", "error", err, "retry_in", retry)
+			timer := time.NewTimer(retry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			// Heartbeats arriving during the wait asked for the retry we are
+			// already about to run; drop their signal so the backoff holds.
+			select {
+			case <-m.reconcile:
+			default:
+			}
+			retry = min(2*retry, reconcileMaxRetry)
+			continue
+		}
+		retry = reconcileMinRetry
+	}
+}
+
 func (m *Master) Run(ctx context.Context, logger *slog.Logger) {
+	reconciled := make(chan struct{})
+	go func() { defer close(reconciled); m.runReconcile(ctx, logger) }()
 	tick := time.NewTicker(HeartbeatInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -551,4 +615,5 @@ func (m *Master) Run(ctx context.Context, logger *slog.Logger) {
 		case <-tick.C:
 		}
 	}
+	<-reconciled
 }

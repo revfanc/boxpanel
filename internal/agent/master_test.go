@@ -1,18 +1,23 @@
 package agent
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/alerts"
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
 func TestConcurrentRegistrationConsumesTokenOnce(t *testing.T) {
@@ -224,4 +229,118 @@ func TestRouteUsageDeduplicatesAbsoluteReports(t *testing.T) {
 	if err := tx.QueryRow("SELECT up,down FROM route_hours WHERE target='fallback/p:91'").Scan(&up, &down); err != nil || up != 12 || down != 5 {
 		t.Fatal(up, down, err)
 	}
+}
+
+// countingApplier applies exit mutations like the real manager but only counts
+// attempts, so the test can prove where the work ran.
+type countingApplier struct {
+	writer   *sql.DB
+	attempts atomic.Int64
+	err      error
+}
+
+func (a *countingApplier) Apply(ctx context.Context, mutation singbox.Mutation) error {
+	a.attempts.Add(1)
+	if a.err != nil {
+		return a.err
+	}
+	return ExitMonitor{Writer: a.writer}.update(ctx, mutation)
+}
+
+// pendingExitDB leaves one link whose configuration reason has not reached the
+// applied state yet, which is exactly what a heartbeat used to reconcile inline.
+func pendingExitDB(t *testing.T) *sql.DB {
+	t.Helper()
+	conn := monitorDB(t)
+	password, err := exitlink.NewPassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(`INSERT INTO servers(id,name,public_host,agent_public_key,protocol,status,singbox_active) VALUES
+ (2,'exit','','exit-key',8,'online',1),(3,'agent','agent.test','agent-key',8,'online',1);
+ INSERT INTO exit_links(entry_id,exit_id,port,password) VALUES(1,2,20000,?)`, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending bool
+	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM exit_instance_state v JOIN exit_links l ON l.id=v.id WHERE v.reason<>l.unavailable)").Scan(&pending); err != nil || !pending {
+		t.Fatal("test fixture has no pending exit state", err)
+	}
+	return conn
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestHeartbeatDefersPendingExitApply(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn := pendingExitDB(t)
+	master := NewMaster(conn, conn, nil)
+	applier := &countingApplier{writer: conn}
+	master.ExitApplier = applier
+	logger := slog.New(slog.DiscardHandler)
+
+	// No worker is running yet: a heartbeat that applied inline would show up
+	// here and would also hand its own 10s deadline to the apply.
+	reply, err := master.RecordHeartbeat(ctx, authenticated{3, "agent-key"}, Heartbeat{Protocol: ExitTargetProtocol, SingboxActive: true})
+	if err != nil {
+		t.Fatal("heartbeat failed on pending exit state", err)
+	}
+	if reply.DesiredGeneration == 0 {
+		t.Fatal("heartbeat reply lost its generation")
+	}
+	if n := applier.attempts.Load(); n != 0 {
+		t.Fatalf("heartbeat applied the exit change inline %d times", n)
+	}
+
+	done := make(chan struct{})
+	go func() { defer close(done); master.Run(ctx, logger) }()
+	waitFor(t, "background exit apply", func() bool {
+		var unavailable string
+		if err := conn.QueryRow("SELECT unavailable FROM exit_links").Scan(&unavailable); err != nil {
+			return false
+		}
+		return unavailable == "address_required"
+	})
+	if n := applier.attempts.Load(); n != 1 {
+		t.Fatalf("background reconciler applied %d times", n)
+	}
+	cancel()
+	<-done
+}
+
+func TestFailedExitApplyBacksOffInsteadOfRetryingPerHeartbeat(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn := pendingExitDB(t)
+	master := NewMaster(conn, conn, nil)
+	applier := &countingApplier{writer: conn, err: errors.New("apply failed")}
+	master.ExitApplier = applier
+	done := make(chan struct{})
+	go func() { defer close(done); master.Run(ctx, slog.New(slog.DiscardHandler)) }()
+
+	if _, err := master.RecordHeartbeat(ctx, authenticated{3, "agent-key"}, Heartbeat{Protocol: ExitTargetProtocol, SingboxActive: true}); err != nil {
+		t.Fatal("a failing apply must not fail the heartbeat", err)
+	}
+	waitFor(t, "first failed apply", func() bool { return applier.attempts.Load() == 1 })
+	// Heartbeats keep arriving while the master is between retries; they must
+	// not turn into extra applies.
+	for range 3 {
+		master.signalReconcile()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := applier.attempts.Load(); n != 1 {
+		t.Fatalf("failed apply ran %d times instead of backing off", n)
+	}
+	cancel()
+	<-done
 }

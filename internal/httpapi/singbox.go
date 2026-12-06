@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -99,7 +100,11 @@ func (a *api) singboxError(w http.ResponseWriter, err error) {
 		}
 		writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message, "hint": hint, "detail": apply.Detail}})
 	default:
-		a.opts.Logger.Error("sing-box operation failed; inspect managed files, database and service permissions")
+		// The message itself may carry command output, so record only its shape:
+		// a cancelled request is the usual cause here when a caller gives up
+		// before the apply finishes.
+		a.opts.Logger.Error("sing-box operation failed; inspect managed files, database and service permissions",
+			"error_type", fmt.Sprintf("%T", err), "canceled", errors.Is(err, context.Canceled), "deadline", errors.Is(err, context.DeadlineExceeded))
 		writeError(w, 500, "internal_error", "sing-box 操作失败", "请检查数据目录、内核安装和 systemd 权限，再运行 boxpanel apply 重试。")
 	}
 }
