@@ -308,9 +308,13 @@ func TestOpenRejectsV090Database(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Reproduce the distinguishing v0.9.0 proxy schema at migration 23.
+	// Reproduce the distinguishing v0.9.0 proxy schema at migration 23. Pin the
+	// history back to 23 because CurrentSchema() has moved on; otherwise the
+	// detector below (which only applies to the version v0.9.0 shipped) is
+	// bypassed and the test would assert nothing.
 	mustExec(t, conn, `ALTER TABLE proxies ADD COLUMN via_server_id INTEGER REFERENCES servers(id);
-	 INSERT INTO proxies(name,proxy) VALUES('keep','{"type":"http","host":"proxy.example","port":8080}')`)
+	 INSERT INTO proxies(name,proxy) VALUES('keep','{"type":"http","host":"proxy.example","port":8080}');
+	 DELETE FROM schema_migrations WHERE version = ?`, CurrentSchema())
 	conn.Close()
 	for range 2 {
 		reopened, err := Open(t.Context(), path)

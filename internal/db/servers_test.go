@@ -69,7 +69,7 @@ func legacyServersDB(t *testing.T) *sql.DB {
 	mustExec(t, conn, `INSERT INTO settings VALUES ('public_host','"old.example"'),
 		('alert_preferences','{"interface":"eth9","quota_gb":12,"billing_day":7,"billing_mode":"in","events":{"core_down":false}}');
 		INSERT INTO admins VALUES (2,'admin','hash',NULL,1);
-		INSERT INTO sessions VALUES ('session',2,999,1);
+		INSERT INTO sessions VALUES ('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',2,999,1);
 		INSERT INTO inbounds VALUES (3,'local','vless_reality',443,1,' original ','{ "fixture": true }',2,3);
 		CREATE TABLE inbound_links (inbound_id INTEGER REFERENCES inbounds(id) ON DELETE CASCADE);
 		INSERT INTO inbound_links VALUES (3);

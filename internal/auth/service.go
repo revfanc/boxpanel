@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -21,6 +23,13 @@ var (
 type RateLimitError struct{ RetryAfter time.Duration }
 
 func (e *RateLimitError) Error() string { return "too many failed login attempts" }
+
+// sessionID derives the stored primary key from the cookie token. Storing only
+// the digest keeps a copied database from being replayed as a live session.
+func sessionID(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
 
 type Admin struct {
 	ID       int64  `json:"-"`
@@ -109,10 +118,10 @@ func (s *Service) Login(ctx context.Context, ip, username, password, previousTok
 	}
 	now := s.now()
 	expires := now.Add(SessionLifetime)
-	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= ? OR (id = ? AND admin_id = ?)", now.Unix(), previousToken, admin.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at <= ? OR (id = ? AND admin_id = ?)", now.Unix(), sessionID(previousToken), admin.ID); err != nil {
 		return Session{}, fmt.Errorf("clean login sessions: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO sessions (id, admin_id, expires_at, created_at) VALUES (?, ?, ?, ?)", token, admin.ID, expires.Unix(), now.Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO sessions (id, admin_id, expires_at, created_at) VALUES (?, ?, ?, ?)", sessionID(token), admin.ID, expires.Unix(), now.Unix()); err != nil {
 		return Session{}, fmt.Errorf("create login session: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -129,7 +138,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Admin, error)
 	}
 	var admin Admin
 	err = s.reader.QueryRowContext(ctx, `SELECT a.id, a.username FROM sessions s JOIN admins a ON a.id = s.admin_id
-		WHERE s.id = ? AND s.expires_at > ?`, token, s.now().Unix()).Scan(&admin.ID, &admin.Username)
+		WHERE s.id = ? AND s.expires_at > ?`, sessionID(token), s.now().Unix()).Scan(&admin.ID, &admin.Username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Admin{}, ErrSession
 	}
@@ -140,7 +149,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Admin, error)
 }
 
 func (s *Service) Logout(ctx context.Context, token string) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", token); err != nil {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", sessionID(token)); err != nil {
 		return fmt.Errorf("delete session: %w", err)
 	}
 	return nil
@@ -166,7 +175,7 @@ func (s *Service) ChangeCredentials(ctx context.Context, token, username, oldPas
 	var id int64
 	var hash string
 	err = tx.QueryRowContext(ctx, `SELECT a.id, a.password_hash FROM admins a JOIN sessions s ON s.admin_id = a.id
-		WHERE s.id = ? AND s.expires_at > ?`, token, s.now().Unix()).Scan(&id, &hash)
+		WHERE s.id = ? AND s.expires_at > ?`, sessionID(token), s.now().Unix()).Scan(&id, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrSession
 	}
