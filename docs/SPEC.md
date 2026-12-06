@@ -354,6 +354,14 @@ applied_firewall、applied_users 和新随机 apply_generation，再提交资源
 - 面板默认 HTTPS；新安装尝试 ACME，未签发成功时使用自签备用证书。自签证书主题使用主机本身（IP 或域名），
   不再使用 `CN=boxpanel`，避免证书搜索引擎按主题批量列出面板；旧证书启动时以同一备用密钥重签，固定指纹不变。引导按实际证书类型解释浏览器警告，详见 §13。
 - 会话 cookie：`HttpOnly; Secure; SameSite=Strict; Path=/{web_path}/`，有效期 7 天。
+  数据库只保存 `SHA-256(token)` 的十六进制摘要，不保存 cookie 原文；升级到该方案的迁移会删除
+  旧版本留下的明文会话，因此升级后管理员需要重新登录一次。
+- 管理端 SPA 响应带严格 CSP（内联运行时脚本用 SHA-256 哈希放行，不用 `unsafe-inline`）、
+  `nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 `Permissions-Policy`；
+  HSTS 只在 TLS 且 ACME 证书生效时发送，详见 FRONTEND.md。
+- systemd 单元带沙箱：面板 `ProtectSystem=full` + 精确 `ReadWritePaths`，内核
+  `ProtectSystem=strict`；两者都启用 `NoNewPrivileges`、`PrivateTmp` 等。面板保留
+  `sysctl`/`modprobe` 能力（BBR 需要），因此不启用 `ProtectKernelTunables`/`ProtectKernelModules`。
 - 登录限流：同 IP 5 次失败锁 15 分钟。
 - 管理 API 对写操作校验 `Origin`/`Sec-Fetch-Site`，防 CSRF。
 - 订阅接口：token 常量时间比较；同 IP 每分钟 30 次限速；token 错误返回与「路径不存在」一致的 404。
@@ -369,8 +377,8 @@ applied_firewall、applied_users 和新随机 apply_generation，再提交资源
   [Go Argon2 官方文档](https://pkg.go.dev/golang.org/x/crypto/argon2#IDKey)。仅接受本版本写出的参数，
   拒绝损坏哈希里的任意资源参数。新增直接依赖 `golang.org/x/crypto v0.41.0`，
   用于用户指定的 Argon2id 实现并保留 Go 1.23 最低版本；其间接依赖 `x/sys` 升至 v0.35.0。
-- cookie 名称 `boxpanel_session`，32 字节 `crypto/rand` 随机 ID（base64url），数据库持久化，
-  固定 7 天不过期续签；到期时刻即无效。登录替换当前 cookie 对应的旧会话并清理到期会话，
+- cookie 名称 `boxpanel_session`，32 字节 `crypto/rand` 随机 ID（base64url），数据库持久化其
+  SHA-256 摘要，固定 7 天不过期续签；到期时刻即无效。登录替换当前 cookie 对应的旧会话并清理到期会话，
   登出删除当前会话；密码/用户名变更及 CLI 重置撤销该管理员全部会话，必须重新登录。
 - 同一连接来源 IP 连续失败 5 次，**第 5 次即返回 429** 并锁定 15 分钟；
   正确密码也不能绕过锁定。成功登录清零；未锁定的失败记录在最后失败 15 分钟后清除。
