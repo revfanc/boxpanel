@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -25,6 +26,18 @@ func Commit(conn *sql.Conn, tx *sql.Tx) error {
 	return err
 }
 
+// filePathForURI keeps the authority empty. On Windows an absolute path starts
+// with a drive letter ("C:/..."), and file:C:/... is parsed as host "C:"; the
+// leading slash turns it into the valid file:///C:/... form. Linux/macOS paths
+// already start with "/" and are unchanged.
+func filePathForURI(abs string) string {
+	slashed := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return slashed
+}
+
 // Open opens a filesystem database and applies all pending migrations. The parent
 // directory must already exist. The caller owns the returned DB and must close it.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -36,7 +49,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
 	// Encode paths as URIs so '?' and '#' in filenames cannot alter the options.
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	uri := url.URL{Scheme: "file", Path: filePathForURI(abs)}
 	query := url.Values{}
 	// Driver options apply to every connection, including replacements in the pool.
 	query.Add("_pragma", "busy_timeout(5000)")
@@ -77,7 +90,7 @@ func OpenReader(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve reader path: %w", err)
 	}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	uri := url.URL{Scheme: "file", Path: filePathForURI(abs)}
 	query := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(500)", "foreign_keys(1)", "query_only(1)"}}
 	uri.RawQuery = query.Encode()
 	reader, err := sql.Open("sqlite", uri.String())

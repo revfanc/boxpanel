@@ -253,6 +253,16 @@ ExecStart=/usr/local/bin/boxpanel serve
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=-/etc/boxpanel -/etc/systemd/system -/etc/sysctl.d -/usr/local/bin -/usr/local/share/boxpanel
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectHome=yes
 
 [Install]
 WantedBy=multi-user.target
@@ -273,10 +283,36 @@ RestartSec=3
 LimitNOFILE=1048576
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ProtectHome=yes
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+两个服务都以 root 运行（面板要执行 nft、systemctl、modprobe，内核要 CAP_NET_ADMIN），
+所以单元同时做文件系统与权限沙箱，避免一次代码执行直接拿到整台机器：
+
+- 面板：`ProtectSystem=full` 把 `/usr`、`/etc`、`/boot` 变只读，只把运行时真正会写的目录
+  （数据目录、unit 目录、`/etc/sysctl.d`、自身与内核二进制所在目录）列进 `ReadWritePaths`。
+  这些路径由实际安装路径推导，自定义 `--data-dir`/`--unit-dir` 同样生效；`-` 前缀允许目录尚不存在。
+  面板必须保留写 `/etc/sysctl.d` 和加载 `tcp_bbr` 的能力，因此**不能**给它加
+  `ProtectKernelTunables` / `ProtectKernelModules`。
+- 内核：`ProtectSystem=strict`，配置与证书只读即可。
+- 数据目录位于 `/home`、`/root` 或 `/run/user` 下时，两个单元会省略 `ProtectHome=yes`，
+  否则 systemd 会把这些目录整个遮住，自定义路径反而启动失败。
+- 单元只由 `boxpanel singbox install` 写入并 `daemon-reload`。**升级二进制不会自动重写单元**：
+  升级后需要执行 `boxpanel singbox install --preserve-version`，再
+  `systemctl restart boxpanel boxpanel-singbox` 才会应用新的沙箱设置。
 
 服务名带前缀，避免与用户已装的 `sing-box.service` 冲突；安装时若检测到 443 被已有 sing-box/xray/nginx 占用，引导自检中给出警告。
 

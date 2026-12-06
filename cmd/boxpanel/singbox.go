@@ -220,7 +220,7 @@ func singboxCommand(ctx context.Context, opts singboxOptions, deps singboxDepend
 	if err != nil {
 		return fmt.Errorf("resolve certificate data directory: %w", err)
 	}
-	units, err := singbox.GenerateUnits(singbox.UnitPaths{DataDir: dataDir, ACMEDirectory: opts.acmeDirectory, PanelBinary: opts.panelBinary, Binary: opts.core.binary, Config: opts.core.config, Database: opts.paths.Database, CertFile: opts.paths.CertFile, KeyFile: opts.paths.KeyFile})
+	units, err := singbox.GenerateUnits(singbox.UnitPaths{DataDir: dataDir, ACMEDirectory: opts.acmeDirectory, PanelBinary: opts.panelBinary, Binary: opts.core.binary, Config: opts.core.config, Database: opts.paths.Database, CertFile: opts.paths.CertFile, KeyFile: opts.paths.KeyFile, UnitDir: opts.unitDir})
 	if err != nil {
 		return err
 	}

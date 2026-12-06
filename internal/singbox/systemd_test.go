@@ -137,6 +137,57 @@ func TestGenerateUnitsPathsAndCapabilities(t *testing.T) {
 	}
 }
 
+func TestGenerateUnitsSandbox(t *testing.T) {
+	paths := UnitPaths{PanelBinary: "/usr/local/bin/boxpanel", Binary: DefaultBinary, Config: "/etc/boxpanel/sing-box.json", Database: "/etc/boxpanel/boxpanel.db", CertFile: "/etc/boxpanel/certs/panel.crt", KeyFile: "/etc/boxpanel/certs/panel.key"}
+	units, err := GenerateUnits(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := string(units[PanelUnit])
+	for _, part := range []string{
+		"NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=full", "ProtectHome=yes", "ReadWritePaths=",
+		`"-/etc/boxpanel"`, `"-/etc/systemd/system"`, `"-/etc/sysctl.d"`,
+	} {
+		if !strings.Contains(panel, part) {
+			t.Errorf("panel unit missing %s\n%s", part, panel)
+		}
+	}
+	// The panel applies BBR at runtime; blocking kernel modules or sysctls
+	// would make that button fail.
+	if strings.Contains(panel, "ProtectKernelModules=yes") || strings.Contains(panel, "ProtectKernelTunables=yes") {
+		t.Error("panel unit must not block modprobe or sysctl")
+	}
+	core := string(units[SingboxUnit])
+	for _, part := range []string{"NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectHome=yes"} {
+		if !strings.Contains(core, part) {
+			t.Errorf("core unit missing %s\n%s", part, core)
+		}
+	}
+	if strings.Contains(core, "ReadWritePaths=") {
+		t.Error("core unit should not need writable paths")
+	}
+
+	// Custom data directories under /home must keep working: ProtectHome would
+	// overmount them even though ReadWritePaths lists them.
+	paths.DataDir = "/home/panel/data"
+	paths.Database = "/home/panel/data/boxpanel.db"
+	paths.Config = "/home/panel/data/sing-box.json"
+	paths.CertFile = "/home/panel/data/certs/panel.crt"
+	paths.KeyFile = "/home/panel/data/certs/panel.key"
+	units, err = GenerateUnits(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range []string{PanelUnit, SingboxUnit} {
+		if strings.Contains(string(units[unit]), "ProtectHome=yes") {
+			t.Errorf("%s must not hide /home when its data lives there", unit)
+		}
+	}
+	if !strings.Contains(string(units[PanelUnit]), `"-/home/panel/data"`) {
+		t.Error("custom data directory missing from ReadWritePaths")
+	}
+}
+
 func TestInspectorTruthfulState(t *testing.T) {
 	ctx := context.Background()
 	binary := filepath.Join(t.TempDir(), "sing-box")

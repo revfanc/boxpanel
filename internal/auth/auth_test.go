@@ -82,6 +82,13 @@ func TestSessionLifecycleAndCredentialRevocation(t *testing.T) {
 		return session
 	}
 	first := login("")
+	var stored string
+	if err := conn.QueryRow("SELECT id FROM sessions").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == first.Token || stored != sessionID(first.Token) {
+		t.Fatal("session token must be stored as a digest, not the cookie value")
+	}
 	decoded, err := base64.RawURLEncoding.DecodeString(first.Token)
 	if err != nil || len(decoded) != 32 || !first.ExpiresAt.Equal(now.Add(SessionLifetime)) {
 		t.Fatal("invalid session token or expiration")
