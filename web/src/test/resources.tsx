@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, vi } from 'vitest'
 import { createQueryClient } from '@/lib/query'
-import type { PanelSettings, Inbound, Server, User, RulesSettings, UserLinks, CertificateStatus, PanelOverview, ServerStatus, ServerBilling, AlertSettings } from '@/types/api'
+import type { PanelSettings, Inbound, Server, User, RulesSettings, UserLinks, CertificateStatus, PanelOverview, ServerStatus, ServerBilling, AlertSettings, SystemCheck } from '@/types/api'
 
 export const settings: PanelSettings = { panel_name: 'boxpanel', public_host: 'example.com', web_port: 2053, web_path: '', sub_path: 'subscription', panel_tls_mode: 'http', block_bittorrent: true, subscription_auto_group: false }
 export const certificate: CertificateStatus = { mode: 'http', type: 'http', host: '', issuer: '', not_before: 0, not_after: 0, last_attempt: 0, last_success: 0, last_error: '', hint: '', failures: 0, next_attempt: 0, issuing: false, warning: false }
@@ -44,6 +44,18 @@ export const inbound: Inbound = { id: 1, server_id: 1, tag: 'reality-443', proto
 export const proxyUser: User = { id: 1, name: 'alice', uuid: 'aaaa****bbbb', enabled: true, traffic_limit: 1073741824, traffic_reset_day: 0, traffic_reset_at: 0, traffic_up: 1024, traffic_down: 1024, expire_at: 0, remark: '', created_at: 1, status: 'active', all_servers: true, server_ids: [] }
 export const rules: RulesSettings = { preset: 'bypass_cn', block_ads: false, custom_direct: [], custom_proxy: [], source: 'metacubex', mirror: '', update_interval: '1d', dns: { remote: 'https://1.1.1.1/dns-query', local: 'https://223.5.5.5/dns-query', fakeip: false }, ipv6: false }
 export const links: UserLinks = { subscription: { auto: 'https://example.com/sub/token', singbox: 'https://example.com/sub/token?format=singbox', clash: 'https://example.com/sub/token?format=clash', base64: 'https://example.com/sub/token?format=base64' }, import: { singbox: 'sing-box://import-remote-profile?url=test', clash: 'clash://install-config?url=test' }, nodes: [{ inbound_id: 1, remark: 'Reality', uri: 'vless://credential@example.com:443' }] }
+export const systemCheck: SystemCheck = {
+  ipv4: '203.0.113.10', ipv6: '', os: 'debian 12', arch: 'amd64', virt: 'kvm',
+  bbr: { enabled: true, available: true },
+  firewall: { type: 'nftables', active: true },
+  singbox: { installed: true, running: true, version: '1.14.4', uptime: 60 },
+  ports: [], items: [],
+  hardening: {
+    supported: true,
+    ssh: { port: 22, password_auth: false, root_login: 'prohibit-password', pubkey_auth: true, key_users: 1 },
+    items: [{ id: 'harden_ssh_password', level: 'ok', title: 'SSH 已关闭密码登录', hint: '只接受密钥认证' }],
+  },
+}
 export const failure = (status = 500, code = 'internal_error') => Response.json({ error: { code, message: 'Request failed', hint: 'Try again', detail: 'Diagnostic detail' } }, { status })
 export function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done }); return { promise, resolve } }
 type Responder = (init: RequestInit) => Response | Promise<Response>
@@ -57,6 +69,7 @@ export function mockAPI(overrides: Record<string, Responder> = {}) {
     '/servers/1/status': status, '/servers/2/status': { ...status, server_id: 2 },
     '/servers/1/alerts': alertSettings, '/servers/2/alerts': alertSettings,
     '/users': [], '/inbounds/1': inbound, '/users/1': proxyUser, '/users/1/links': links, '/rules': rules,
+    '/system/check': systemCheck,
     '/servers/1/logs': { ready: true, lines: [] },
   }
   const fetch = vi.fn(async (url: string, init: RequestInit = {}) => {

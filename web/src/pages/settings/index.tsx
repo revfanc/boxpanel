@@ -10,6 +10,7 @@ import { ErrorNotice, Loading } from '@/components/Feedback'
 import { AlertSettingsPanel } from '@/components/AlertSettings'
 import { BackupPanel } from '@/components/Backup'
 import { CertificatePanel } from '@/components/Certificate'
+import { HostCheckPanel } from '@/components/HostCheck'
 import { usePanelAddress } from '@/lib/panel-address'
 import { settingsQuery, replaceSession, sessionQuery, queryKeys } from '@/lib/query'
 import { refreshResources } from '@/lib/resources'
@@ -122,6 +123,7 @@ export function SettingsPage() {
       <PageTabs label={t.pages.settings} tabs={[
         { id: 'panel', label: t.settings.tabs.panel, content: <><PanelForm settings={settings.data} /><CertificatePanel /><AccountForms /></> },
         { id: 'subscription', label: t.settings.tabs.subscription, content: <SubscriptionSettings enabled={settings.data.subscription_auto_group} /> },
+        { id: 'host', label: t.settings.tabs.host, content: <HostCheckPanel /> },
         { id: 'notifications', label: t.settings.tabs.notifications, content: <AlertSettingsPanel /> },
         { id: 'backup', label: t.settings.tabs.backup, content: <BackupPanel publicHost={settings.data.public_host} /> },
       ]} />}

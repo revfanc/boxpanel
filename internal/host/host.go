@@ -25,7 +25,11 @@ type Runner interface {
 	Run(context.Context, string, ...string) ([]byte, error)
 }
 
-type Native struct{}
+// Native is the production host implementation. Timeout bounds a single
+// command; the zero value keeps the short default used by probes.
+type Native struct {
+	Timeout time.Duration
+}
 
 func (Native) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
 func (Native) Remove(path string) error             { return os.Remove(path) }
@@ -58,8 +62,12 @@ func (Native) WriteFile(path string, data []byte, mode fs.FileMode) error {
 
 // Commands never use a shell. Bound execution time and captured output, even
 // when the caller has no deadline. C locale makes parsers deterministic.
-func (Native) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+func (n Native) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	timeout := n.Timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")

@@ -25,6 +25,8 @@ NON_INTERACTIVE=false
 DRY_RUN=false
 YES=false
 PURGE=false
+HARDEN=false
+HARDEN_SSH=false
 TEMP_DIR=
 STAGED_BINARY=
 LOCKED=false
@@ -48,6 +50,8 @@ usage() {
   --master-pin <指纹>        主控固定回退密钥的 SPKI SHA-256 指纹
   --public-ip <公网 IP>      用于 --join 或 --migrate-from，指定公网 IPv4 或 IPv6
   --non-interactive         不读取输入；安装时默认尝试开启 BBR
+  --harden                  可选主机加固：自动安全更新、NTP、日志持久化、内核参数、fail2ban
+  --harden-ssh              在 --harden 基础上关闭 SSH 密码登录；需要已配置公钥，会先确认
   --yes                     确认卸载（非交互卸载必需）
   --purge                   卸载时删除 /etc/boxpanel（默认保留）
   --dry-run                 只检查平台并打印计划，不下载、不修改系统
@@ -66,6 +70,8 @@ parse_args() {
                 [[ $command_seen == false ]] || die '只能指定一个子命令；运行 --help 查看用法。'
                 COMMAND=$1; command_seen=true; shift ;;
             --non-interactive) NON_INTERACTIVE=true; shift ;;
+            --harden) HARDEN=true; shift ;;
+            --harden-ssh) HARDEN=true; HARDEN_SSH=true; shift ;;
             --yes) YES=true; shift ;;
             --purge) PURGE=true; shift ;;
             --dry-run) DRY_RUN=true; shift ;;
@@ -93,6 +99,7 @@ parse_args() {
     fi
     [[ $COMMAND != uninstall || -z $TAG ]] || die '卸载不接受 --version；请移除此选项。'
     [[ $COMMAND == uninstall || ( $YES == false && $PURGE == false ) ]] || die '--yes/--purge 仅用于 uninstall；请检查参数。'
+    [[ $COMMAND == install || ( $HARDEN == false && $HARDEN_SSH == false ) ]] || die '--harden/--harden-ssh 仅用于 install；已有实例请运行 boxpanel system harden。'
     if [[ -n $MIGRATE_FROM ]]; then
         [[ $COMMAND == install && -z $JOIN_MASTER && -z $RESTORE_FILE && -z $PORT ]] || die '--migrate-from 仅用于 install，不能与 --join、--restore、--port 同用。'
         [[ $MASTER_PIN =~ ^[A-Za-z0-9_-]{43}$ ]] || die '迁移需要有效的 --master-pin；请从旧主控复制完整迁移命令。'
@@ -349,6 +356,24 @@ confirm() {
     [[ $reply == y || $reply == Y || $reply == yes ]]
 }
 
+# Optional, opt-in hardening. It never runs by default and never blocks a
+# working installation: every failure keeps the panel usable and points at the
+# read-only host check in the panel for the remaining steps.
+apply_hardening() {
+    [[ $HARDEN == true ]] || return 0
+    say '可选主机加固：自动安全更新、时间同步、日志持久化、内核参数、fail2ban'
+    if ! "$BINARY" system harden; then
+        say '主机加固未全部完成，面板仍可正常使用；请在面板「设置 → 主机」查看检查结果并按提示重试。'
+    fi
+    [[ $HARDEN_SSH == true ]] || return 0
+    if [[ $NON_INTERACTIVE != true ]]; then
+        confirm '将关闭 SSH 密码登录，仅保留公钥登录。确认继续？' || { say '已跳过 SSH 加固，现有登录方式保持不变。'; return 0; }
+    fi
+    if ! "$BINARY" system harden --ssh; then
+        say 'SSH 加固未生效，现有登录方式保持不变；请先配置公钥后运行 boxpanel system harden --ssh。'
+    fi
+}
+
 install_panel() {
     local marker="$DATA_DIR/.installing"
     if [[ -n $RESTORE_FILE && -e $DATA_DIR/boxpanel.db ]]; then
@@ -390,6 +415,7 @@ install_panel() {
     if [[ $NON_INTERACTIVE == true ]] || confirm '是否开启 BBR？'; then
         if ! "$BINARY" system bbr; then say 'BBR 未开启，面板仍可使用；请在面板自检中查看内核支持并重试。'; fi
     fi
+    apply_hardening
     rm -f -- "$marker"
     say 'boxpanel 安装完成。'
     "$BINARY" info
@@ -421,6 +447,7 @@ install_agent() {
     systemctl restart boxpanel.service
     wait_panel || die '节点服务未就绪；请运行 journalctl -u boxpanel 排查，再运行 systemctl restart boxpanel.service。'
     progress 8 '完成节点安装'
+    apply_hardening
     "$BINARY" info
 }
 
@@ -513,7 +540,7 @@ uninstall_panel() {
         rm -f -- "$DATA_DIR/.installing"
         say "数据保留在 ${DATA_DIR}；重新安装将复用原设置和凭证。"
     fi
-    progress 8 '卸载完成；系统依赖与 BBR 设置保留'
+    progress 8 '卸载完成；系统依赖、BBR 与可选主机加固设置保留'
 }
 
 main() {
@@ -534,6 +561,8 @@ main() {
         fi
         if [[ -n $RESTORE_FILE ]]; then say 'restore: install verified binary → restore --install → original credentials/certificates → validate/apply → start panel'; fi
         say 'install: dependencies → download + SHA-256 → init → singbox install → apply → firewall-open → enable/restart → bbr → info'
+        if [[ $HARDEN == true ]]; then say 'harden: apt/dnf security updates → NTP → journald persistent → sysctl drop-in → fail2ban'; fi
+        if [[ $HARDEN_SSH == true ]]; then say 'harden --ssh: require key login → sshd drop-in → sshd -t → reload (rollback on failure)'; fi
         say 'update: download + SHA-256 → atomic replace → restart → health check (restore binary on failure)'
         say "uninstall: confirmation → stop/disable → firewall-cleanup → remove units/binaries → purge=$PURGE"
         return

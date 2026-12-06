@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/firewall"
+	"github.com/revfanc/boxpanel/internal/harden"
 	"github.com/revfanc/boxpanel/internal/host"
 	"github.com/revfanc/boxpanel/internal/singbox"
 )
@@ -25,6 +26,11 @@ type SingboxStatus interface {
 	Status(context.Context) (singbox.Status, error)
 }
 
+// Hardening is the read-only host audit shared with `boxpanel system harden`.
+type Hardening interface {
+	Inspect(context.Context) harden.Report
+}
+
 type Options struct {
 	OS, Arch  string
 	Dev       bool
@@ -36,6 +42,7 @@ type Options struct {
 	Probe     PublicIPProbe
 	Firewall  Firewall
 	Singbox   SingboxStatus
+	Hardening Hardening
 }
 
 type Service struct {
@@ -77,6 +84,9 @@ func New(opts Options) *Service {
 		opts.Singbox = singbox.Inspector{OS: opts.OS, Dev: opts.Dev, Runner: opts.Runner,
 			Controller: singbox.NewSystemd(singbox.SystemdOptions{OS: opts.OS, Dev: opts.Dev, Runner: opts.Runner, Files: opts.Files})}
 	}
+	if opts.Hardening == nil {
+		opts.Hardening = harden.New(harden.Options{OS: opts.OS, Dev: opts.Dev, Files: opts.Files, Runner: opts.Runner})
+	}
 	return &Service{opts: opts}
 }
 
@@ -108,6 +118,9 @@ type Check struct {
 	Singbox  Singbox         `json:"singbox"`
 	Ports    []Port          `json:"ports"`
 	Items    []Item          `json:"items"`
+	// Hardening is the read-only host audit. It is omitted when the probe is
+	// unavailable so old clients keep working.
+	Hardening *harden.Report `json:"hardening,omitempty"`
 }
 
 func (s *Service) PublicIP(ctx context.Context) (PublicIPs, error) {
@@ -206,6 +219,10 @@ func (s *Service) Check(ctx context.Context) (Check, error) {
 		add("singbox", "warn", "sing-box 尚未运行", "请完成节点配置并通过配置生效流程启动服务；已配置时请检查 systemd 日志。")
 	default:
 		add("singbox", "ok", "sing-box 正在运行", "可继续配置节点与用户。")
+	}
+	if s.opts.Hardening != nil {
+		report := s.opts.Hardening.Inspect(ctx)
+		result.Hardening = &report
 	}
 	return result, nil
 }

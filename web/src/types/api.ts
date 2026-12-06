@@ -25,6 +25,12 @@ export interface SingboxStatus {
 
 export interface PublicIPs { ipv4: string; ipv6: string }
 export interface BBR { enabled: boolean; available: boolean }
+export interface CheckItem { id: string; level: 'ok' | 'warn' | 'error'; title: string; hint: string; action?: 'enable_bbr' }
+export interface HostHardening {
+  supported: boolean
+  ssh: { port: number; password_auth: boolean; root_login: string; pubkey_auth: boolean; key_users: number }
+  items: { id: string; level: 'ok' | 'warn' | 'error'; title: string; hint: string }[]
+}
 export interface SystemCheck extends PublicIPs {
   os: string
   arch: string
@@ -33,7 +39,8 @@ export interface SystemCheck extends PublicIPs {
   firewall: { type: 'none' | 'ufw' | 'firewalld' | 'nftables' | 'iptables' | 'unknown'; active: boolean }
   singbox: SingboxStatus
   ports: { port: number; proto: 'tcp' | 'udp'; free: boolean | null }[]
-  items: { id: string; level: 'ok' | 'warn' | 'error'; title: string; hint: string; action?: 'enable_bbr' }[]
+  items: CheckItem[]
+  hardening?: HostHardening
 }
 
 export interface PanelSettings {
