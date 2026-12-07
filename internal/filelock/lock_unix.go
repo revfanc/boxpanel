@@ -55,7 +55,12 @@ func TryAcquire(name string) (func(), error) {
 }
 
 func acquire(ctx context.Context, name string, mode int) (func(), error) {
-	f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	// flock only needs a descriptor on local filesystems. Reopen the stable
+	// inode even when its parent is mounted read-only in the panel namespace.
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if os.IsNotExist(err) {
+		f, err = os.OpenFile(name, os.O_CREATE|os.O_RDONLY|syscall.O_NOFOLLOW, 0600)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open material lock: %w", err)
 	}

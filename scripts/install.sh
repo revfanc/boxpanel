@@ -226,6 +226,8 @@ cleanup_migration() {
         say '迁移防火墙规则未能清理，已保留新机文件；请检查防火墙权限后重试清理。' >&2
         return
     fi
+    rm -f -- "$UNIT_DIR/boxpanel.service.d/50-boxpanel-ufw.conf"
+    rmdir "$UNIT_DIR/boxpanel.service.d" 2>/dev/null || true
     rm -f -- "$UNIT_DIR/boxpanel.service" "$UNIT_DIR/boxpanel-singbox.service" "$CORE_BINARY" "$BINARY"
     rm -rf -- "$DATA_DIR"
     systemctl daemon-reload || say '请运行 systemctl daemon-reload 刷新单元。' >&2
@@ -362,15 +364,16 @@ confirm() {
 apply_hardening() {
     [[ $HARDEN == true ]] || return 0
     say '可选主机加固：自动安全更新、时间同步、日志持久化、内核参数、fail2ban'
-    if ! "$BINARY" system harden; then
-        say '主机加固未全部完成，面板仍可正常使用；请在面板「设置 → 主机」查看检查结果并按提示重试。'
+    local args=(system harden)
+    if [[ $HARDEN_SSH == true ]]; then
+        if [[ $NON_INTERACTIVE == true ]] || confirm '将关闭 SSH 密码登录，仅保留公钥登录。确认继续？'; then
+            args+=(--ssh)
+        else
+            say '已跳过 SSH 加固，继续基础加固。'
+        fi
     fi
-    [[ $HARDEN_SSH == true ]] || return 0
-    if [[ $NON_INTERACTIVE != true ]]; then
-        confirm '将关闭 SSH 密码登录，仅保留公钥登录。确认继续？' || { say '已跳过 SSH 加固，现有登录方式保持不变。'; return 0; }
-    fi
-    if ! "$BINARY" system harden --ssh; then
-        say 'SSH 加固未生效，现有登录方式保持不变；请先配置公钥后运行 boxpanel system harden --ssh。'
+    if ! "$BINARY" "${args[@]}"; then
+        say '主机加固未全部完成，面板仍可正常使用；请根据逐项提示修复后重试。'
     fi
 }
 
@@ -475,6 +478,25 @@ install_migration() {
     progress 8 '迁移命令执行结束，请查看上方结果'
 }
 
+# Keep custom ExecStart arguments on upgrades. Older generated sandboxes
+# omitted the UFW directory; only extend those units, before restarting.
+prepare_panel_sandbox() {
+    local unit="$UNIT_DIR/boxpanel.service" dir="$UNIT_DIR/boxpanel.service.d"
+    if grep -qx 'ProtectSystem=full' "$unit" && ! grep -q '/etc/ufw' "$unit"; then
+        mkdir -p -- "$dir"
+        local staged
+        staged=$(mktemp "$dir/.boxpanel-ufw-XXXXXX")
+        printf '[Service]\nReadWritePaths=-/etc/ufw\n' >"$staged"
+        if cmp -s "$staged" "$dir/50-boxpanel-ufw.conf"; then
+            rm -f -- "$staged"
+            return
+        fi
+        chmod 0644 "$staged"
+        mv -f -- "$staged" "$dir/50-boxpanel-ufw.conf"
+        systemctl daemon-reload
+        sandbox_changed=true
+    fi
+}
 update_panel() {
     [[ -x $BINARY && -f $UNIT_DIR/boxpanel.service && ! -e $DATA_DIR/.installing ]] || die '安装尚未完成；请先运行 install。'
     local info
@@ -484,7 +506,18 @@ update_panel() {
     for tool in curl tar; do command -v "$tool" >/dev/null || die "缺少 $tool；请通过系统包管理器安装后重试。"; done
     progress 4 '下载并校验新版本'
     stage_release
-    if cmp -s "$STAGED_BINARY" "$BINARY"; then say '已是相同二进制，无需更新。'; return; fi
+    if [[ ${info%%$'\n'*} != '节点模式（agent）' ]]; then
+        (umask 077; : >>"${DATA_DIR}.migration.lock")
+    fi
+    local sandbox_changed=false
+    prepare_panel_sandbox
+    if cmp -s "$STAGED_BINARY" "$BINARY"; then
+        if [[ $sandbox_changed == true ]]; then
+            if ! systemctl restart boxpanel.service || ! wait_panel; then die '请检查面板服务状态后重新运行 update。'; fi
+        fi
+        say '已是相同二进制，无需更新。'
+        return
+    fi
     progress 5 '暂存原二进制'
     cp -p -- "$BINARY" "$TEMP_DIR/boxpanel.previous"
     progress 6 '原子替换面板二进制'

@@ -37,8 +37,7 @@
 - 注入的运行时脚本是唯一的 inline script，`spa.New` 对它的完整文本算 `sha256-` 哈希并写入 CSP，
   所以**不启用** `script-src 'unsafe-inline'`。改动注入文本（空格也算）会自动重算哈希；
   不要再引入其他内联脚本，否则会被浏览器拦截。
-- `Strict-Transport-Security` 只在请求经 TLS 且当前服务的证书由 ACME 签发时发送；
-  自签回退证书期间不发送，否则浏览器会拒绝证书警告、把运维锁在面板外。
+- ACME 面板通过 HTTPS 返回 `Strict-Transport-Security: max-age=0`，清除早期版本缓存的一年策略。切回自签前，请在每个常用浏览器中打开一次升级后的 ACME 面板。
 
 T0.2 补充边界约定：
 

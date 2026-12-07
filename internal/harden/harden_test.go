@@ -46,9 +46,10 @@ type call struct {
 }
 
 type fakeRunner struct {
-	paths    map[string]bool
-	calls    []call
-	response func(name string, args []string) (string, error)
+	protectHome string
+	paths       map[string]bool
+	calls       []call
+	response    func(name string, args []string) (string, error)
 }
 
 func newRunner(paths ...string) *fakeRunner {
@@ -68,6 +69,12 @@ func (f *fakeRunner) LookPath(name string) (string, error) {
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, call{name: name, args: args})
+	if name == "systemctl" && len(args) == 5 && args[2] == "ProtectHome" {
+		if f.protectHome != "" {
+			return []byte(f.protectHome), nil
+		}
+		return []byte("no"), nil
+	}
 	if f.response == nil {
 		return nil, nil
 	}
@@ -93,6 +100,8 @@ func (f *fakeRunner) ran(name string, args ...string) bool {
 	}
 	return false
 }
+
+const validTestKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f test\n"
 
 const sshdHostKeys = "port 2222\npermitrootlogin yes\npasswordauthentication yes\nkbdinteractiveauthentication yes\npubkeyauthentication yes\n"
 
@@ -124,7 +133,7 @@ func TestInspectReportsRiskySSHAndMissingHardening(t *testing.T) {
 		}
 		return "", nil
 	}
-	files := newFiles(map[string]string{"/root/.ssh/authorized_keys": "ssh-ed25519 AAAA test\n"})
+	files := newFiles(map[string]string{"/root/.ssh/authorized_keys": validTestKey})
 	report := New(linuxOptions(files, runner)).Inspect(context.Background())
 	if !report.Supported {
 		t.Fatal("expected a supported report")
@@ -179,7 +188,7 @@ func TestInspectApprovesHardenedHost(t *testing.T) {
 		return "", nil
 	}
 	files := newFiles(map[string]string{
-		"/root/.ssh/authorized_keys":                    "ssh-ed25519 AAAA test\n",
+		"/root/.ssh/authorized_keys":                    validTestKey,
 		"/etc/apt/apt.conf.d/20auto-upgrades":           "APT::Periodic::Unattended-Upgrade \"1\";\n",
 		"/etc/systemd/journald.conf.d/50-boxpanel.conf": "Storage=persistent\n",
 		"/proc/sys/kernel/dmesg_restrict":               "1\n",
@@ -274,7 +283,7 @@ func TestApplySSHWritesDropInAndReloads(t *testing.T) {
 		return "", nil
 	}
 	files = newFiles(map[string]string{
-		"/root/.ssh/authorized_keys": "ssh-ed25519 AAAA test\n",
+		"/root/.ssh/authorized_keys": validTestKey,
 		"/etc/ssh/sshd_config":       "Include /etc/ssh/sshd_config.d/*.conf\n",
 	})
 	result := New(linuxOptions(files, runner)).ApplySSH(context.Background())
@@ -282,7 +291,7 @@ func TestApplySSHWritesDropInAndReloads(t *testing.T) {
 		t.Fatalf("unexpected failure: %+v", result.Items)
 	}
 	dropIn := string(files.files["/etc/ssh/sshd_config.d/99-boxpanel-hardening.conf"])
-	if !strings.Contains(dropIn, "PasswordAuthentication no") || !strings.Contains(dropIn, "PermitRootLogin prohibit-password") {
+	if !strings.Contains(dropIn, "PasswordAuthentication no") || strings.Contains(dropIn, "PermitRootLogin") {
 		t.Fatalf("unexpected drop-in: %s", dropIn)
 	}
 	if !runner.ran("systemctl", "reload", "sshd") {
@@ -304,7 +313,7 @@ func TestApplySSHRollsBackWhenPolicyDoesNotApply(t *testing.T) {
 		return "", nil
 	}
 	files := newFiles(map[string]string{
-		"/root/.ssh/authorized_keys": "ssh-ed25519 AAAA test\n",
+		"/root/.ssh/authorized_keys": validTestKey,
 		"/etc/ssh/sshd_config":       "Include /etc/ssh/sshd_config.d/*.conf\n",
 	})
 	result := New(linuxOptions(files, runner)).ApplySSH(context.Background())
@@ -331,7 +340,7 @@ func TestApplySSHRequiresIncludeDirective(t *testing.T) {
 		return "", nil
 	}
 	files := newFiles(map[string]string{
-		"/root/.ssh/authorized_keys": "ssh-ed25519 AAAA test\n",
+		"/root/.ssh/authorized_keys": validTestKey,
 		"/etc/ssh/sshd_config":       "PasswordAuthentication yes\n",
 	})
 	result := New(linuxOptions(files, runner)).ApplySSH(context.Background())
@@ -347,5 +356,93 @@ func TestInspectSkipsDevelopmentHosts(t *testing.T) {
 	report := New(Options{OS: "linux", Dev: true}).Inspect(context.Background())
 	if report.Supported || len(report.Items) != 1 || report.Items[0].Level != LevelWarn {
 		t.Fatalf("unexpected report: %+v", report)
+	}
+}
+
+func TestHiddenHomesAreUnknown(t *testing.T) {
+	r := newRunner()
+	r.protectHome = "yes"
+	r.response = func(name string, _ []string) (string, error) {
+		if name == "sshd" {
+			return sshdHostKeys, nil
+		}
+		return "", nil
+	}
+	report := New(linuxOptions(newFiles(nil), r)).Inspect(t.Context())
+	if report.SSH.KeyUsersKnown || findItem(t, report, "harden_ssh_keys").Level != LevelWarn || r.ran("getent", "passwd") {
+		t.Fatal(report)
+	}
+}
+
+func TestSSHRetainsPriorPolicyOnFailure(t *testing.T) {
+	base := "port 22\npermitrootlogin yes\npasswordauthentication no\nkbdinteractiveauthentication no\npubkeyauthentication yes\n"
+	for _, tc := range []struct {
+		name, key, effective string
+		failReload           bool
+	}{
+		{"malformed key", "invalid key", base, false},
+		{"public keys disabled", validTestKey, strings.ReplaceAll(base, "pubkeyauthentication yes", "pubkeyauthentication no"), false},
+		{"disallowed account", validTestKey, base + "denyusers root\n", false},
+		{"root denied", validTestKey, strings.ReplaceAll(base, "permitrootlogin yes", "permitrootlogin no"), false},
+		{"multi factor only", validTestKey, base + "authenticationmethods publickey,password\n", false},
+		{"reload failure", validTestKey, base, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const old = "# existing policy\nPasswordAuthentication no\n"
+			file := DefaultPaths().SSHPath()
+			files := newFiles(map[string]string{file: old, "/etc/ssh/sshd_config": "Include /etc/ssh/sshd_config.d/*.conf\n", "/root/.ssh/authorized_keys": tc.key})
+			r := newRunner("sshd", "getent", "apt-get")
+			r.response = func(name string, args []string) (string, error) {
+				switch name {
+				case "sshd":
+					if string(files.files[file]) == old {
+						return sshdHostKeys, nil
+					}
+					return tc.effective, nil
+				case "getent":
+					return "root:x:0:0:root:/root:/bin/bash", nil
+				case "systemctl":
+					if tc.failReload && args[0] == "reload" {
+						return "", errors.New("reload failed")
+					}
+				}
+				return "", nil
+			}
+			result := New(linuxOptions(files, r)).ApplySSH(t.Context())
+			if !result.Failed() || string(files.files[file]) != old || r.ran("systemctl", "reload", "ssh") != tc.failReload {
+				t.Fatal(result, r.calls)
+			}
+		})
+	}
+}
+
+func TestDNFSecurityOnlyAndJailReload(t *testing.T) {
+	const other = "[emitters]\napply_updates = no"
+	files := newFiles(map[string]string{dnfAutomaticFile: "[commands]\nupgrade_type = default\nreboot = when-changed\n" + other + "\n"})
+	r := newRunner("dnf", "fail2ban-client")
+	s := New(linuxOptions(files, r))
+	if got := s.inspectUpdates(t.Context()); got.Level == LevelOK {
+		t.Fatal(got)
+	}
+	for range 2 {
+		if got := s.applyUpdates(t.Context()); got.Level != LevelOK {
+			t.Fatal(got)
+		}
+		data := string(files.files[dnfAutomaticFile])
+		if !strings.Contains(data, other) || strings.Count(data, "upgrade_type = security") != 1 || !securityUpdatesConfigured(data) {
+			t.Fatal(data)
+		}
+	}
+	if got := s.applyFail2ban(t.Context()); got.Level != LevelOK || !r.ran("fail2ban-client", "-t") || !r.ran("fail2ban-client", "reload") || !r.ran("fail2ban-client", "status", "sshd") {
+		t.Fatal(got, r.calls)
+	}
+	r.response = func(name string, args []string) (string, error) {
+		if name == "fail2ban-client" && args[0] == "status" {
+			return "", errors.New("missing jail")
+		}
+		return "", nil
+	}
+	if got := s.applyFail2ban(t.Context()); got.Level != LevelError {
+		t.Fatal(got)
 	}
 }

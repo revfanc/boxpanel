@@ -3,6 +3,7 @@
 package filelock
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -81,6 +82,29 @@ func TestTryAcquireAfterHolderKilled(t *testing.T) {
 	release, err := TryAcquire(name)
 	if err != nil {
 		t.Fatalf("TryAcquire after SIGKILL: %v", err)
+	}
+	release()
+}
+
+func TestReadOnlyPersistentLockStillExcludesWriters(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "panel.migration.lock")
+	if err := os.WriteFile(file, nil, 0400); err != nil {
+		t.Fatal(err)
+	}
+	release, err := AcquireShared(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err = Acquire(ctx, file)
+	release()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("exclusive lock during shared lock: %v", err)
+	}
+	release, err = Acquire(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
 	}
 	release()
 }

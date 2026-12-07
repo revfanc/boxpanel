@@ -119,6 +119,16 @@ func (s *Service) BeginWrite(ctx context.Context) (func(), error) {
 	return beginWrite(ctx, s.ReadDB, s.DataDir, s.now)
 }
 
+// PrepareLock creates the persistent sibling before starting a sandboxed master,
+// including a fresh migration target. Never unlink it during a data-dir swap.
+func PrepareLock(ctx context.Context, dir string) error {
+	release, err := filelock.AcquireShared(ctx, filepath.Clean(dir)+".migration.lock")
+	if err == nil {
+		release()
+	}
+	return err
+}
+
 // BeginWrite is also used by the administrative CLI with the same data dir.
 func BeginWrite(ctx context.Context, q db.SettingsDB, dir string) (func(), error) {
 	return beginWrite(ctx, q, dir, time.Now)

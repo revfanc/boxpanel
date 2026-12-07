@@ -146,7 +146,7 @@ func TestGenerateUnitsSandbox(t *testing.T) {
 	panel := string(units[PanelUnit])
 	for _, part := range []string{
 		"NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=full", "ProtectHome=yes", "ReadWritePaths=",
-		`"-/etc/boxpanel"`, `"-/etc/systemd/system"`, `"-/etc/sysctl.d"`,
+		`"-/etc/boxpanel"`, `"-/etc/systemd/system"`, `"-/etc/sysctl.d"`, `"-/etc/ufw"`,
 	} {
 		if !strings.Contains(panel, part) {
 			t.Errorf("panel unit missing %s\n%s", part, panel)

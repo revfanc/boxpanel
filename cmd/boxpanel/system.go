@@ -22,6 +22,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/acme"
 	"github.com/revfanc/boxpanel/internal/app"
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/filelock"
 	"github.com/revfanc/boxpanel/internal/firewall"
 	"github.com/revfanc/boxpanel/internal/harden"
 	"github.com/revfanc/boxpanel/internal/singbox"
@@ -59,12 +60,19 @@ func runHarden(ctx context.Context, args []string, deps systemDependencies, stdo
 		return 1
 	}
 	if deps.harden == nil {
+		release, err := filelock.TryAcquire("/run/boxpanel-host-hardening.lock")
+		if err != nil {
+			fmt.Fprintln(stderr, "无法取得主机加固锁。请以 root 运行，等待当前加固完成后重试。")
+			return 1
+		}
+		defer release()
 		service := harden.New(harden.Options{OS: deps.os})
 		deps.harden = func(ctx context.Context, ssh bool) harden.Result {
+			result := service.Apply(ctx)
 			if ssh {
-				return service.ApplySSH(ctx)
+				result.Items = append(result.Items, service.ApplySSH(ctx).Items...)
 			}
-			return service.Apply(ctx)
+			return result
 		}
 	}
 	result := deps.harden(ctx, *ssh)
@@ -84,7 +92,7 @@ func runHarden(ctx context.Context, args []string, deps systemDependencies, stdo
 		fmt.Fprintln(stderr, "主机加固未全部完成；按上面的提示修复后可重复运行同一命令，所有步骤都可以安全重跑。")
 		return 1
 	}
-	fmt.Fprintln(stdout, "主机加固完成。命令可重复执行；删除对应的 drop-in 文件即可撤销单项设置。")
+	fmt.Fprintln(stdout, "主机加固检查已完成，请查看上述各项结果。")
 	return 0
 }
 

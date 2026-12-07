@@ -145,22 +145,20 @@ T6.1 的 `system` 子命令支持已有数据/证书/内核路径参数，仅在
 ### T10.2 可选主机加固
 
 加固默认**不执行**：安装时加 `--harden`，或在服务器上运行 `boxpanel system harden`；
-已有的面板可在「设置 → 主机」看到只读检查结果与下一步命令。所有改动都写 drop-in，
-不修改发行版主配置，删除对应文件即可撤销，重复执行安全：
+已有的面板可在「设置 → 主机」看到只读检查结果与下一步命令。各项配置的位置如下。RPM 系统会更新原有 DNF 配置中的 `[commands]` 段。
 
 | 项目 | 写入位置 | 说明 |
 |---|---|---|
-| 自动安全更新 | `/etc/apt/apt.conf.d/20auto-upgrades`（apt）或 `dnf-automatic.timer`（RPM） | 只装安全补丁，不自动重启 |
+| 自动安全更新 | `/etc/apt/apt.conf.d/20auto-upgrades`（apt）或 `/etc/dnf/automatic.conf` 和 `dnf-automatic.timer`（RPM） | 只装安全补丁，不自动重启 |
 | 时间同步 | `timedatectl set-ntp true`，失败时回退 `chronyd` | Reality/TLS 握手与证书校验依赖准确时间 |
 | 日志持久化 | `/etc/systemd/journald.conf.d/50-boxpanel.conf` | `Storage=persistent`，上限 512M |
 | 内核加固 | `/etc/sysctl.d/60-boxpanel-hardening.conf` | dmesg/kptr/ptrace/链接保护/syncookies；**不改转发与路由** |
-| fail2ban | `/etc/fail2ban/jail.d/boxpanel.local` | sshd 连续 5 次失败封禁 1 小时 |
+| fail2ban | `/etc/fail2ban/jail.d/boxpanel.local` | 校验、重载并确认 sshd jail 已运行，连续 5 次失败封禁 1 小时 |
 
-`--ssh` 单独处理 SSH，并在动手前做前置校验：至少一个登录账号已有 `authorized_keys`，
-否则直接拒绝；`/etc/ssh/sshd_config` 必须已 `Include /etc/ssh/sshd_config.d/*.conf`，
-否则同样拒绝（面板不会改主配置）。写入后先 `sshd -t` 校验，再用 `sshd -T` 复核
-`PasswordAuthentication` 是否真的变成 `no`，最后 `systemctl reload sshd|ssh`；
-任一步失败都删除 drop-in 并保留原有登录方式。
+运行 `boxpanel system harden --ssh` 会先执行基础加固，再处理 SSH。安装脚本确认后只调用一次组合命令。
+SSH 加固通过 `sshd -t` 校验配置，并用 `sshd -T -C` 核对账号的生效认证策略和公钥文件。至少一个允许登录的账号需要有可解析的独立公钥。
+保留已有的 root 登录限制。校验或重载失败时恢复原有 drop-in，新建的文件会被移除。
+主机检查无法查看受保护的用户目录时会显示“无法确认”。请保持当前会话，用第二个 SSH 会话验证公钥。
 
 不做的事：不改 SSH 端口、不动云安全组、不启用主机防火墙（避免与出口转发规则冲突）。
 面板侧只读：`GET /system/check` 的 `hardening` 字段来自本机 `/proc`、`sshd -T` 与服务状态，
@@ -284,7 +282,7 @@ LimitNOFILE=65535
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
-ReadWritePaths=-/etc/boxpanel -/etc/systemd/system -/etc/sysctl.d -/usr/local/bin -/usr/local/share/boxpanel
+ReadWritePaths=-/etc/boxpanel -/etc/systemd/system -/etc/sysctl.d -/etc/ufw -/usr/local/bin -/usr/local/share/boxpanel
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
@@ -336,10 +334,11 @@ WantedBy=multi-user.target
   面板必须保留写 `/etc/sysctl.d` 和加载 `tcp_bbr` 的能力，因此**不能**给它加
   `ProtectKernelTunables` / `ProtectKernelModules`。
 - 内核：`ProtectSystem=strict`，配置与证书只读即可。
+- 主控在安装时准备 `<data-dir>.migration.lock` 文件。面板和 CLI 在同一文件上获取共享或独占锁，替换数据目录时保留该文件。
 - 数据目录位于 `/home`、`/root` 或 `/run/user` 下时，两个单元会省略 `ProtectHome=yes`，
   否则 systemd 会把这些目录整个遮住，自定义路径反而启动失败。
 - 单元只由 `boxpanel singbox install` 写入并 `daemon-reload`。**升级二进制不会自动重写单元**：
-  升级后需要执行 `boxpanel singbox install --preserve-version`，再
+  v1.0.8 的更新脚本会给已启用沙箱的旧单元补充 UFW 可写目录并重载 systemd，保留自定义启动参数。要完整重建单元，执行 `boxpanel singbox install --preserve-version`，再
   `systemctl restart boxpanel boxpanel-singbox` 才会应用新的沙箱设置。
 
 服务名带前缀，避免与用户已装的 `sing-box.service` 冲突；安装时若检测到 443 被已有 sing-box/xray/nginx 占用，引导自检中给出警告。
@@ -550,9 +549,7 @@ bash scripts/install.sh --restore /root/boxpanel-backup.tar.gz.enc --passphrase-
   UUID、token、Reality 密钥或替代 Hysteria2 证书。恢复的 singbox_version 决定缺失内核的安装版本，
   复用现有下载校验/单元生成；完成后仍走 Manager.Apply，不推进 T7.6。`--restore` 不可与 update/uninstall/--port 混用。
   内部 `restore --install` 仅用于此新机器流程，`restore-staged` 为面板工作进程交接命令，不是用户上传入口。
-- 面板设置页输入口令下载加密备份；上传加密文件、输入口令并确认覆盖后提交，3 秒后独立 systemd-run
-  服务开始恢复，页面提示约 30 秒后重新登录。可用 `journalctl -u 'boxpanel-restore-*'` 查看后台结果；
-  恢复时间取决于 DB 大小与启动速度。任务不在当前面板进程内替换打开的数据库。
+- 面板设置页支持用口令下载加密备份。确认恢复后，面板在数据目录内建立私有交接目录。独立的 systemd worker 在 3 秒后重新校验，在数据目录同级暂存候选，清理交接文件，再停止服务并原子切换。页面提示约 30 秒后使用备份中的账号重新登录。恢复时间取决于数据库大小与服务启动速度，后台结果可用 `journalctl -u 'boxpanel-restore-*'` 查看。
 - 生产每日自动备份到 `<data-dir>/backups/`，UTC 每天首次运行一次，保留最近 7 份（0700/0600）。
   **自动备份与服务器同机**，请定期下载加密备份到别处；数据目录损坏时同机备份也会丢失。
 - 换服务器并使用原域名：将 A/AAAA 指向新 VPS，放行原面板/节点/跳跃端口及 TCP 80，原订阅无需重新导入。

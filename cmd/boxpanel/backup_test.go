@@ -262,7 +262,7 @@ func TestPanelRestoreHandoffHasNoPassphrase(t *testing.T) {
 	if err = panel.Restore(ctx, data, pass); err == nil {
 		t.Fatal("queue failure ignored")
 	}
-	names, _ := filepath.Glob(filepath.Join(filepath.Dir(p.DataDir), ".boxpanel-restore-*"))
+	names, _ := filepath.Glob(filepath.Join(p.DataDir, ".boxpanel-restore-*"))
 	if len(names) != 0 {
 		t.Fatal("failed handoff leaked staging")
 	}
@@ -274,6 +274,9 @@ func TestPanelRestoreHandoffHasNoPassphrase(t *testing.T) {
 		t.Fatal("unsafe handoff")
 	}
 	stage := r.args[len(r.args)-1]
+	if filepath.Dir(stage) != p.DataDir {
+		t.Fatal("handoff must fit inside the panel sandbox", stage)
+	}
 	defer os.RemoveAll(stage)
 	if _, err := os.Stat(filepath.Join(stage, "boxpanel.db")); err != nil {
 		t.Fatal("no staged data")

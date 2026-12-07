@@ -6,11 +6,12 @@ package harden
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -69,10 +70,8 @@ const (
 	journalDropIn = "# Written by boxpanel system harden.\n[Journal]\nStorage=persistent\nSystemMaxUse=512M\nSystemMaxFileSize=64M\n"
 	sshDropIn     = "# Written by boxpanel system harden --ssh.\n" +
 		"# Keep existing keys working; only password logins are removed.\n" +
-		"PermitRootLogin prohibit-password\n" +
 		"PasswordAuthentication no\n" +
-		"KbdInteractiveAuthentication no\n" +
-		"PubkeyAuthentication yes\n"
+		"KbdInteractiveAuthentication no\n"
 	aptPeriodic = "// Written by boxpanel system harden.\n" +
 		"APT::Periodic::Update-Package-Lists \"1\";\n" +
 		"APT::Periodic::Unattended-Upgrade \"1\";\n" +
@@ -96,11 +95,12 @@ func item(id, level, title, hint string) Item {
 // SSHAudit is the effective sshd policy, taken from `sshd -T` rather than from
 // a file, because Include and Match ordering decide the real value.
 type SSHAudit struct {
-	Port         int    `json:"port"`
-	PasswordAuth bool   `json:"password_auth"`
-	RootLogin    string `json:"root_login"`
-	PubkeyAuth   bool   `json:"pubkey_auth"`
-	KeyUsers     int    `json:"key_users"`
+	Port          int    `json:"port"`
+	PasswordAuth  bool   `json:"password_auth"`
+	RootLogin     string `json:"root_login"`
+	PubkeyAuth    bool   `json:"pubkey_auth"`
+	KeyUsers      int    `json:"key_users"`
+	KeyUsersKnown bool   `json:"key_users_known"`
 }
 
 type Report struct {
@@ -132,8 +132,9 @@ type Options struct {
 }
 
 type Service struct {
-	opts  Options
-	paths Paths
+	readKeys func(string, string, int) ([]byte, error)
+	opts     Options
+	paths    Paths
 }
 
 func New(opts Options) *Service {
@@ -151,7 +152,11 @@ func New(opts Options) *Service {
 	if paths == (Paths{}) {
 		paths = DefaultPaths()
 	}
-	return &Service{opts: opts, paths: paths}
+	s := &Service{opts: opts, paths: paths, readKeys: readLocalKeys}
+	if _, native := opts.Files.(host.Native); !native {
+		s.readKeys = func(file, _ string, _ int) ([]byte, error) { return opts.Files.ReadFile(file) }
+	}
+	return s
 }
 
 func (s *Service) supported() bool { return s.opts.OS == "linux" && !s.opts.Dev }
@@ -180,18 +185,26 @@ func (s *Service) writeFile(ctx context.Context, file string, data []byte, mode 
 	return nil
 }
 
+// UnsupportedReport is safe to return without probing the host.
+func UnsupportedReport() Report {
+	return Report{Items: []Item{item("harden_platform", LevelWarn,
+		"当前环境不检查主机加固", "请在 Linux VPS 上以 root 运行 boxpanel system harden 后再查看。")}}
+}
+
 // Inspect never changes the host. It is safe to call from an unprivileged
 // context that can still read /proc and run sshd -T.
 func (s *Service) Inspect(ctx context.Context) Report {
-	report := Report{Supported: s.supported(), Items: []Item{}}
 	if !s.supported() {
-		report.Items = append(report.Items, item("harden_platform", LevelWarn,
-			"当前环境不检查主机加固", "请在 Linux VPS 上以 root 运行 boxpanel system harden 后再查看。"))
-		return report
+		return UnsupportedReport()
 	}
+	report := Report{Supported: true}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	report.SSH = s.sshAudit(ctx)
+	home, err := s.run(ctx, "systemctl", "show", "-p", "ProtectHome", "--value", "boxpanel.service")
+	if err == nil && (home == "no" || home == "read-only") {
+		report.SSH.KeyUsers, report.SSH.KeyUsersKnown = s.keyUsers(ctx, false)
+	}
 	report.Items = append(report.Items, s.inspectSSH(ctx, report.SSH)...)
 	report.Items = append(report.Items, s.inspectUpdates(ctx), s.inspectClock(ctx), s.inspectJournal(ctx))
 	report.Items = append(report.Items, s.inspectSysctl(ctx), s.inspectFail2ban(ctx), s.inspectUnit(ctx))
@@ -204,71 +217,7 @@ func (s *Service) sshAudit(ctx context.Context) SSHAudit {
 	if err != nil {
 		return audit
 	}
-	for _, line := range strings.Split(out, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
-			continue
-		}
-		switch key {
-		case "port":
-			if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
-				audit.Port = port
-			}
-		case "passwordauthentication":
-			audit.PasswordAuth = value == "yes"
-		case "kbdinteractiveauthentication":
-			// Password auth through PAM is just as exposed as PasswordAuthentication.
-			if value == "yes" {
-				audit.PasswordAuth = true
-			}
-		case "permitrootlogin":
-			audit.RootLogin = value
-		case "pubkeyauthentication":
-			audit.PubkeyAuth = value == "yes"
-		}
-	}
-	audit.KeyUsers = s.keyUsers(ctx)
-	return audit
-}
-
-// keyUsers counts real login accounts that already hold an authorized key.
-// Closing password auth without one would lock the operator out.
-func (s *Service) keyUsers(ctx context.Context) int {
-	out, err := s.run(ctx, "getent", "passwd")
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Split(line, ":")
-		if len(fields) != 7 {
-			continue
-		}
-		uid, err := strconv.Atoi(fields[2])
-		if err != nil || (uid != 0 && (uid < 1000 || uid >= 65534)) {
-			continue
-		}
-		switch fields[6] {
-		case "/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false":
-			continue
-		}
-		home := fields[5]
-		if !strings.HasPrefix(home, "/") {
-			continue
-		}
-		data, err := s.opts.Files.ReadFile(path.Join(home, ".ssh", "authorized_keys"))
-		if err != nil {
-			continue
-		}
-		for _, key := range strings.Split(string(data), "\n") {
-			key = strings.TrimSpace(key)
-			if key != "" && !strings.HasPrefix(key, "#") {
-				count++
-				break
-			}
-		}
-	}
-	return count
+	return parseSSHAudit(out)
 }
 
 func (s *Service) inspectSSH(ctx context.Context, audit SSHAudit) []Item {
@@ -277,9 +226,11 @@ func (s *Service) inspectSSH(ctx context.Context, audit SSHAudit) []Item {
 			"确认已安装 openssh-server 并以 root 运行；也可手动检查 /etc/ssh/sshd_config 中的 PasswordAuthentication。")}
 	}
 	items := make([]Item, 0, 3)
-	if audit.KeyUsers == 0 {
+	if !audit.KeyUsersKnown {
+		items = append(items, item("harden_ssh_keys", LevelWarn, "无法确认 SSH 公钥账号", "服务沙箱或文件权限限制了公钥检查。请在服务器终端核对管理员账号，并用公钥打开第二个 SSH 会话。"))
+	} else if audit.KeyUsers == 0 {
 		items = append(items, item("harden_ssh_keys", LevelError, "没有找到可用的 SSH 公钥",
-			"当前只能靠密码登录。请先为管理员账号配置公钥（ssh-copy-id），否则关闭密码登录会失去服务器访问。"))
+			"请核对管理员账号的公钥文件与 sshd 策略，用公钥打开第二个 SSH 会话后再关闭密码登录。"))
 	} else if !audit.PubkeyAuth {
 		items = append(items, item("harden_ssh_keys", LevelWarn, "SSH 公钥登录被关闭",
 			"请先在 sshd 配置中启用 PubkeyAuthentication，再关闭密码登录。"))
@@ -293,7 +244,7 @@ func (s *Service) inspectSSH(ctx context.Context, audit SSHAudit) []Item {
 	} else {
 		items = append(items, item("harden_ssh_password", LevelOK, "SSH 已关闭密码登录", fmt.Sprintf("当前 SSH 端口 %d 只接受密钥认证。", audit.Port)))
 	}
-	if audit.RootLogin == "yes" {
+	if audit.RootLogin == "yes" && audit.PasswordAuth {
 		items = append(items, item("harden_ssh_root", LevelWarn, "允许 root 用密码登录",
 			"建议改为 prohibit-password：root 仍可用密钥登录，但无法被密码爆破。"))
 	} else {
@@ -313,7 +264,8 @@ func (s *Service) inspectUpdates(ctx context.Context) Item {
 			"内核与 OpenSSL 漏洞不会自动修补。可运行 boxpanel system harden 开启 unattended-upgrades。")
 	}
 	if _, rpm := s.hasPackageManager(); rpm {
-		if _, err := s.run(ctx, "systemctl", "is-enabled", "dnf-automatic.timer"); err == nil {
+		data, readErr := s.opts.Files.ReadFile(dnfAutomaticFile)
+		if _, err := s.run(ctx, "systemctl", "is-enabled", "dnf-automatic.timer"); err == nil && readErr == nil && securityUpdatesConfigured(string(data)) {
 			return item(id, LevelOK, "已开启自动安全更新", "dnf-automatic.timer 会定期下载并安装更新。")
 		}
 		return item(id, LevelWarn, "未开启自动安全更新", "可运行 boxpanel system harden 开启 dnf-automatic。")
@@ -370,6 +322,9 @@ func (s *Service) inspectFail2ban(ctx context.Context) Item {
 	if _, err := s.run(ctx, "systemctl", "is-active", "fail2ban"); err != nil {
 		return item(id, LevelWarn, "fail2ban 已安装但未运行", "请运行 systemctl enable --now fail2ban 并检查 fail2ban-client status sshd。")
 	}
+	if _, err := s.run(ctx, "fail2ban-client", "status", "sshd"); err != nil {
+		return item(id, LevelWarn, "SSH 封禁规则未启用", "请运行 fail2ban-client status sshd 并检查 jail 配置。")
+	}
 	return item(id, LevelOK, "fail2ban 正在运行", "连续失败登录会被临时封禁，降低爆破成功率。")
 }
 
@@ -418,7 +373,7 @@ func (s *Service) applyUpdates(ctx context.Context) Item {
 			return item(id, LevelError, "安装自动安全更新失败", "请检查软件源与网络后重试，或手动运行 dnf install dnf-automatic。")
 		}
 		if err := s.patchAutomatic(ctx); err != nil {
-			return item(id, LevelWarn, "自动更新已安装但未确认 apply_updates", "请把 /etc/dnf/automatic.conf 中的 apply_updates 改为 yes 并重试。")
+			return item(id, LevelWarn, "自动安全更新配置失败", "请检查 /etc/dnf/automatic.conf 的 [commands] 段及写入权限后重试。")
 		}
 		if _, err := s.run(ctx, "systemctl", "enable", "--now", "dnf-automatic.timer"); err != nil {
 			return item(id, LevelWarn, "dnf-automatic 定时器未启动", "请运行 systemctl enable --now dnf-automatic.timer 并检查 systemctl status。")
@@ -429,26 +384,69 @@ func (s *Service) applyUpdates(ctx context.Context) Item {
 	}
 }
 
+const dnfAutomaticFile = "/etc/dnf/automatic.conf"
+
+func securityUpdatesConfigured(data string) bool {
+	values := map[string]string{}
+	inCommands := false
+	for line := range strings.SplitSeq(data, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inCommands = line == "[commands]"
+		} else if key, value, ok := strings.Cut(line, "="); ok && inCommands {
+			values[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	return values["apply_updates"] == "yes" && values["upgrade_type"] == "security" && (values["reboot"] == "" || values["reboot"] == "never")
+}
+
 func (s *Service) patchAutomatic(ctx context.Context) error {
-	const file = "/etc/dnf/automatic.conf"
+	const file = dnfAutomaticFile
 	data, err := s.opts.Files.ReadFile(file)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", file, err)
 	}
-	lines := strings.Split(string(data), "\n")
-	replaced := false
-	for index, line := range lines {
-		key, _, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(key) != "apply_updates" {
+	// Replace managed keys only in [commands]. Other sections and comments
+	// belong to the administrator, including keys with the same spelling.
+	var lines []string
+	inCommands, found := false, false
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inCommands = trimmed == "[commands]"
+			lines = append(lines, line)
+			if inCommands {
+				if found {
+					return fmt.Errorf("duplicate DNF commands section")
+				}
+				found = true
+				lines = append(lines, "apply_updates = yes", "upgrade_type = security", "reboot = never")
+			}
 			continue
 		}
-		lines[index] = "apply_updates = yes"
-		replaced = true
+		key, _, hasValue := strings.Cut(trimmed, "=")
+		if inCommands && hasValue {
+			switch strings.TrimSpace(key) {
+			case "apply_updates", "upgrade_type", "reboot":
+				continue
+			}
+		}
+		lines = append(lines, line)
 	}
-	if !replaced {
-		lines = append(lines, "apply_updates = yes")
+	if !found {
+		lines = append(lines, "[commands]", "apply_updates = yes", "upgrade_type = security", "reboot = never")
 	}
-	return s.writeFile(ctx, file, []byte(strings.Join(lines, "\n")), 0o644)
+	if err := s.writeFile(ctx, file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		return err
+	}
+	data, err = s.opts.Files.ReadFile(file)
+	if err != nil {
+		return fmt.Errorf("verify DNF automatic settings: %w", err)
+	}
+	if !securityUpdatesConfigured(string(data)) {
+		return fmt.Errorf("DNF automatic did not retain security-only settings")
+	}
+	return nil
 }
 
 func (s *Service) applyClock(ctx context.Context) Item {
@@ -517,8 +515,17 @@ func (s *Service) applyFail2ban(ctx context.Context) Item {
 	if err := s.writeFile(ctx, s.paths.Fail2ban, []byte(fail2banJail), 0o644); err != nil {
 		return item(id, LevelWarn, "写入 fail2ban 规则失败", "请确认 /etc/fail2ban/jail.d 可写后重试。")
 	}
+	if _, err := s.run(ctx, "fail2ban-client", "-t"); err != nil {
+		return item(id, LevelError, "fail2ban 配置校验失败", "请运行 fail2ban-client -t 修复配置后重试。")
+	}
 	if _, err := s.run(ctx, "systemctl", "enable", "--now", "fail2ban"); err != nil {
 		return item(id, LevelWarn, "fail2ban 未能启动", "请运行 fail2ban-client -t 检查配置，再 systemctl enable --now fail2ban。")
+	}
+	if _, err := s.run(ctx, "fail2ban-client", "reload"); err != nil {
+		return item(id, LevelError, "fail2ban 规则未重载", "请运行 fail2ban-client reload，检查服务日志后重试。")
+	}
+	if _, err := s.run(ctx, "fail2ban-client", "status", "sshd"); err != nil {
+		return item(id, LevelError, "SSH 封禁规则未启用", "请运行 fail2ban-client status sshd，确认 sshd jail 已加载。")
 	}
 	return item(id, LevelOK, "fail2ban 已启用", "连续 5 次失败登录封禁 1 小时；用 fail2ban-client status sshd 查看。")
 }
@@ -534,12 +541,13 @@ func (s *Service) ApplySSH(ctx context.Context) Result {
 			"当前环境不支持 SSH 加固", "请在 Linux VPS 上以 root 运行 boxpanel system harden --ssh。"))
 		return result
 	}
-	if audit := s.sshAudit(ctx); audit.RootLogin == "unknown" {
+	before := s.sshAudit(ctx)
+	if before.RootLogin == "unknown" {
 		result.Items = append(result.Items, item(id, LevelError, "无法读取 SSH 配置",
 			"确认已安装 openssh-server 并能以 root 运行 sshd -T 后重试；面板不会改动主配置。"))
 		return result
 	}
-	if keys := s.keyUsers(ctx); keys == 0 {
+	if keys, _ := s.keyUsers(ctx, false); keys == 0 {
 		result.Items = append(result.Items, item("harden_ssh_keys", LevelError, "没有找到可用的 SSH 公钥",
 			"为避免把自己锁在服务器外，已停止操作。请先配置公钥（ssh-copy-id），再运行 boxpanel system harden --ssh。"))
 		return result
@@ -555,33 +563,55 @@ func (s *Service) ApplySSH(ctx context.Context) Result {
 			"请在 "+s.paths.SSHConfig+" 顶部加入 Include "+s.paths.SSHDir+"/*.conf 后重试；面板不会改动主配置。"))
 		return result
 	}
-	if err := s.writeFile(ctx, s.paths.SSHPath(), []byte(sshDropIn), 0o644); err != nil {
-		result.Items = append(result.Items, item(id, LevelError, "写入 SSH 配置失败",
-			"请确认 "+s.paths.SSHDir+" 可写后重试。"))
-		return result
+	file := s.paths.SSHPath()
+	mode := fs.FileMode(0644)
+	if _, native := s.opts.Files.(host.Native); native {
+		if info, err := os.Lstat(file); err == nil {
+			if !info.Mode().IsRegular() {
+				return Result{[]Item{item(id, LevelError, "SSH 配置路径不是普通文件", "请检查 "+file+" 后重试。")}}
+			}
+			mode = info.Mode().Perm()
+		}
+	}
+	previous, readErr := s.opts.Files.ReadFile(file)
+	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		return Result{[]Item{item(id, LevelError, "无法保存原 SSH 配置", "请检查 "+file+" 的读取权限后重试。")}}
+	}
+	policy := sshDropIn
+	if before.RootLogin == "no" || before.RootLogin == "forced-commands-only" {
+		policy += "PermitRootLogin " + before.RootLogin + "\n"
+	}
+	if err := s.writeFile(ctx, file, []byte(policy), mode); err != nil {
+		return Result{[]Item{item(id, LevelError, "写入 SSH 配置失败", "请确认 "+s.paths.SSHDir+" 可写后重试。")}}
+	}
+	rollback := func(title, hint string) Result {
+		var err error
+		if readErr == nil {
+			err = s.opts.Files.WriteFile(file, previous, mode)
+		} else {
+			err = s.opts.Files.Remove(file)
+		}
+		if err != nil {
+			return Result{[]Item{item(id, LevelError, title+"，恢复原配置失败", "请保持当前会话，在服务器控制台检查 "+file+" 并运行 sshd -t。")}}
+		}
+		return Result{[]Item{item(id, LevelError, title+"，已恢复原配置", hint)}}
 	}
 	if _, err := s.run(ctx, "sshd", "-t"); err != nil {
-		_ = s.opts.Files.Remove(s.paths.SSHPath())
-		result.Items = append(result.Items, item(id, LevelError, "SSH 配置校验失败，已回滚",
-			"请运行 sshd -t 查看具体报错；现有登录方式保持不变。"))
-		return result
+		return rollback("SSH 配置校验失败", "请运行 sshd -t 检查报错后重试。")
 	}
 	audit := s.sshAudit(ctx)
-	if audit.PasswordAuth {
-		_ = s.opts.Files.Remove(s.paths.SSHPath())
-		result.Items = append(result.Items, item(id, LevelError, "SSH 配置未生效，已回滚",
-			"主配置中有更靠前的 PasswordAuthentication 设置覆盖了 "+s.paths.SSHPath()+"；请手动调整顺序后重试。"))
-		return result
+	if audit.RootLogin == "unknown" || audit.PasswordAuth {
+		return rollback("关闭密码登录的配置未生效", "请检查 sshd 配置中更靠前的密码认证设置。")
+	}
+	if users, _ := s.keyUsers(ctx, true); users == 0 {
+		return rollback("无法确认仍有可用的公钥登录账号", "请检查管理员的密钥、公钥认证和 Match/AllowUsers 规则，用公钥验证第二个会话后重试。")
 	}
 	service := s.sshdUnit(ctx)
 	if _, err := s.run(ctx, "systemctl", "reload", service); err != nil {
-		_ = s.opts.Files.Remove(s.paths.SSHPath())
-		result.Items = append(result.Items, item(id, LevelError, "重载 sshd 失败，已回滚",
-			"请运行 systemctl reload "+service+" 查看报错；现有登录方式保持不变。"))
-		return result
+		return rollback("重载 sshd 失败", "请运行 sshd -t，再重载 "+service+"。")
 	}
 	result.Items = append(result.Items, item(id, LevelOK, "已关闭 SSH 密码登录",
-		fmt.Sprintf("仍可用公钥登录 root；端口 %d。如控制台支持 VNC，建议同时保留面板终端的应急入口。", audit.Port)))
+		fmt.Sprintf("请保持现有会话，并通过端口 %d 新建一个公钥会话确认登录。", audit.Port)))
 	return result
 }
 

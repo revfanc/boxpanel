@@ -315,7 +315,7 @@ export const zhCN = {
     hint: '这里只读取系统状态，不会修改服务器。需要加固时在 VPS 上运行 boxpanel system harden；安装时加 --harden 可一并完成。',
     unsupported: '开发环境或非 Linux 系统不提供主机检查。',
     readonly: '检查结果来自本机 /proc、sshd -T 和服务状态。按提示在服务器终端执行命令即可加固，面板不会远程执行。',
-    port: 'SSH 端口', password: '密码登录', rootLogin: 'root 登录', keys: '公钥账号',
+    port: 'SSH 端口', password: '密码登录', rootLogin: 'root 登录', keys: '公钥账号', unknown: '无法确认',
     allowed: '允许', closed: '已关闭',
     levels: { ok: '已加固', warn: '建议处理', error: '存在风险' },
   },

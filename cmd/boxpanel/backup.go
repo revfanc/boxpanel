@@ -176,11 +176,15 @@ func runBackup(command string, args []string, stdout, stderr io.Writer) int {
 				// This private handoff contains no passphrase and is owned by root. Validate
 				// again using the same snapshot/archive pipeline before stopping services.
 				incoming := positional[0]
-				if filepath.Dir(incoming) != filepath.Dir(p.DataDir) || !strings.HasPrefix(filepath.Base(incoming), ".boxpanel-restore-") {
+				parent := filepath.Dir(incoming)
+				if (parent != p.DataDir && parent != filepath.Dir(p.DataDir)) || filepath.Clean(incoming) != incoming || !strings.HasPrefix(filepath.Base(incoming), ".boxpanel-restore-") {
 					err = backup.ErrInvalid
 				} else {
 					stage, host, err = restage(ctx, incoming, filepath.Dir(p.DataDir))
-					defer os.RemoveAll(incoming)
+					// Remove the private handoff before renaming the live tree.
+					if cleanErr := os.RemoveAll(incoming); cleanErr != nil && err == nil {
+						err = fmt.Errorf("remove restore handoff: %w", cleanErr)
+					}
 				}
 			} else {
 				var data []byte

@@ -174,12 +174,16 @@ test_resume() {
 
 test_update() {
     run_install install --non-interactive
+    printf '[Service]\nProtectSystem=full\nExecStart=/custom/panel serve\n' >"$FIXTURE/units/boxpanel.service"
     cp "$FIXTURE/data/boxpanel.db" "$FIXTURE/db.before"
     cp "$FIXTURE/local/share/sing-box" "$FIXTURE/core.before"
     archive v0.2.0
     : >"$FIXTURE/calls"
     run_install update --version v0.2.0 --non-interactive
     contains "$FIXTURE/local/bin/boxpanel" 'boxpanel v0.2.0'
+    contains "$FIXTURE/units/boxpanel.service.d/50-boxpanel-ufw.conf" 'ReadWritePaths=-/etc/ufw'
+    contains "$FIXTURE/units/boxpanel.service" 'ExecStart=/custom/panel serve'
+    [[ -f $FIXTURE/data.migration.lock ]] || fail 'migration lock missing'
     cmp "$FIXTURE/db.before" "$FIXTURE/data/boxpanel.db"
     cmp "$FIXTURE/core.before" "$FIXTURE/local/share/sing-box"
     absent "$FIXTURE/calls" 'singbox install'
@@ -598,7 +602,8 @@ test_harden_ssh() {
     unset FAIL_CLI
     contains "$FIXTURE/calls" 'system harden'
     contains "$FIXTURE/calls" 'system harden --ssh'
-    contains "$FIXTURE/output" 'SSH 加固未生效'
+    [[ $(grep -c 'system harden' "$FIXTURE/calls") == 1 ]] || fail 'hardening executed twice'
+    contains "$FIXTURE/output" '主机加固未全部完成'
 }
 
 test_harden_scope() {

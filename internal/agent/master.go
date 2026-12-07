@@ -550,6 +550,13 @@ func (m *Master) reconcilePending(ctx context.Context) error {
 	// part-way through with a half-applied core.
 	ctx, cancel := context.WithTimeout(ctx, reconcileTimeout)
 	defer cancel()
+	if m.Maintenance != nil {
+		release, ok := m.Maintenance(ctx)
+		if !ok {
+			return errors.New("出口状态等待迁移写锁")
+		}
+		defer release()
+	}
 	_, err := exitservice.Change(ctx, m.writer, exitservice.ReconcileState, m.ExitApplier)
 	return err
 }
@@ -559,12 +566,8 @@ func (m *Master) reconcilePending(ctx context.Context) error {
 // apply alive for minutes.
 func (m *Master) runReconcile(ctx context.Context, logger *slog.Logger) {
 	retry := reconcileMinRetry
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-m.reconcile:
-		}
+	for ctx.Err() == nil {
+		// Check on startup as well: a signal may predate a service restart.
 		if err := m.reconcilePending(ctx); err != nil {
 			if ctx.Err() != nil {
 				return
@@ -587,6 +590,11 @@ func (m *Master) runReconcile(ctx context.Context, logger *slog.Logger) {
 			continue
 		}
 		retry = reconcileMinRetry
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.reconcile:
+		}
 	}
 }
 

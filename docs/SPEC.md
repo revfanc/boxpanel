@@ -359,7 +359,7 @@ applied_firewall、applied_users 和新随机 apply_generation，再提交资源
   旧版本留下的明文会话，因此升级后管理员需要重新登录一次。
 - 管理端 SPA 响应带严格 CSP（内联运行时脚本用 SHA-256 哈希放行，不用 `unsafe-inline`）、
   `nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 `Permissions-Policy`；
-  HSTS 只在 TLS 且 ACME 证书生效时发送，详见 FRONTEND.md。
+  使用 ACME 的 HTTPS 响应清除旧版 HSTS 缓存，以支持切回自签证书，详见 FRONTEND.md。
 - systemd 单元带沙箱：面板 `ProtectSystem=full` + 精确 `ReadWritePaths`，内核
   `ProtectSystem=strict`；两者都启用 `NoNewPrivileges`、`PrivateTmp` 等。面板保留
   `sysctl`/`modprobe` 能力（BBR 需要），因此不启用 `ProtectKernelTunables`/`ProtectKernelModules`。
@@ -929,7 +929,7 @@ T7.1 的 Clash `/connections` 快照在真机 20 MB 下载中只计到约 26%，
 
 两层判断，**都不删除配置，也不改写入站策略**。
 
-- **配置层，由主控判断并改变下发**：服务器已移除、需要升级、缺少公网地址或与入口地址族不一致。主控把该目标以 `unavailable:true` 下发，入口按入站的 `failure` 生成阻断或直连；写入告警 `exit_target_unavailable`，恢复时写入 `exit_target_recovered`，同一入口和目标只告警一次。入站编辑器和入站列表标出原因。被移除的服务器只要仍被引用，就一直显示为“已移除”。生效在后台完成：心跳只提交状态并触发一次合并的重试，不在心跳请求里执行 apply（节点 10 秒就放弃，而一次 apply 需要 12 秒加工 12 秒回滚）；失败按 5 秒起步、最长 1 分钟的间隔退避重试，成功后恢复即时触发。
+- **配置层，由主控判断并改变下发**：服务器已移除、需要升级、缺少公网地址或与入口地址族不一致。主控把该目标以 `unavailable:true` 下发，入口按入站的 `failure` 生成阻断或直连；写入告警 `exit_target_unavailable`，恢复时写入 `exit_target_recovered`，同一入口和目标只告警一次。入站编辑器和入站列表标出原因。被移除的服务器只要仍被引用，就一直显示为“已移除”。生效在后台完成：心跳只提交状态并触发一次合并的重试，不在心跳请求里执行 apply（节点 10 秒就放弃，而一次 apply 需要 12 秒加工 12 秒回滚）；失败按 5 秒起步、最长 1 分钟的间隔退避重试，成功后恢复即时触发。主控启动即检查积压变更，每次后台生效都持有迁移共享写锁直至事务和可能的回滚完成。
 - **运行层，由入口探测判断，不改变下发**：出口宕机、sing-box 未运行、网络不通，由入口探测发现（第 25 节：连续两次失败判定故障，一次成功判定恢复），在入口本地按 `failure` 生效。主控看到的心跳离线或 `singbox_active=0` 只用于告警和显示，不修改实例修订号、探测记录或期望状态版本，也不触发任何入口重新生效。
 
 ### 校验
