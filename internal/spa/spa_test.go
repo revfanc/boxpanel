@@ -261,13 +261,13 @@ func TestSecurityHeaders(t *testing.T) {
 		t.Fatal("HSTS must not be sent over plain HTTP or with a fallback certificate")
 	}
 
-	// HSTS is only safe once a trusted certificate is actually served.
+	// Clear an older cached policy while the connection still has trusted TLS.
 	trusted := newHandler(t, spa.Options{Version: "v1.0.5", HSTS: func() bool { return true }})
 	request := httptest.NewRequest("GET", "/", nil)
 	request.TLS = &tls.ConnectionState{}
 	recorder := httptest.NewRecorder()
 	trusted.ServeHTTP(recorder, request)
-	if got := recorder.Header().Get("Strict-Transport-Security"); got != "max-age=31536000" {
+	if got := recorder.Header().Get("Strict-Transport-Security"); got != "max-age=0" {
 		t.Fatalf("HSTS = %q", got)
 	}
 	fallback := newHandler(t, spa.Options{Version: "v1.0.5", HSTS: func() bool { return false }})

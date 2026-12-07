@@ -341,6 +341,23 @@ func TestFailedExitApplyBacksOffInsteadOfRetryingPerHeartbeat(t *testing.T) {
 	if n := applier.attempts.Load(); n != 1 {
 		t.Fatalf("failed apply ran %d times instead of backing off", n)
 	}
+	waitFor(t, "retry without another heartbeat", func() bool { return applier.attempts.Load() >= 2 })
 	cancel()
 	<-done
+}
+
+func TestReconcileRespectsMigrationGate(t *testing.T) {
+	conn := pendingExitDB(t)
+	m := NewMaster(conn, conn, nil)
+	a := &countingApplier{writer: conn}
+	m.ExitApplier = a
+	m.Maintenance = func(context.Context) (func(), bool) { return nil, false }
+	if err := m.reconcilePending(t.Context()); err == nil || a.attempts.Load() != 0 {
+		t.Fatalf("frozen apply: %v, %d", err, a.attempts.Load())
+	}
+	released := false
+	m.Maintenance = func(context.Context) (func(), bool) { return func() { released = true }, true }
+	if err := m.reconcilePending(t.Context()); err != nil || !released || a.attempts.Load() != 1 {
+		t.Fatalf("unfrozen apply: %v, %d", err, a.attempts.Load())
+	}
 }

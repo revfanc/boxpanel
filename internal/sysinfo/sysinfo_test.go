@@ -289,7 +289,7 @@ func TestUnsupportedDoesNoHostIO(t *testing.T) {
 		if status, err := s.Status(context.Background()); err != nil || status.Supported {
 			t.Fatal("unsupported status")
 		}
-		if check, err := s.Check(context.Background()); err != nil || check.Items[0].Level != "warn" || check.Ports[0].Free != nil {
+		if check, err := s.Check(context.Background()); err != nil || check.Items[0].Level != "warn" || check.Ports[0].Free != nil || check.Hardening == nil || check.Hardening.Supported {
 			t.Fatal("unsupported check")
 		}
 		if _, err := s.PublicIP(context.Background()); !errors.Is(err, ErrUnsupported) {

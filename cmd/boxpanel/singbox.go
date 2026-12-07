@@ -18,6 +18,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/filelock"
 	"github.com/revfanc/boxpanel/internal/host"
+	"github.com/revfanc/boxpanel/internal/migration"
 	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
@@ -254,6 +255,9 @@ func singboxCommand(ctx context.Context, opts singboxOptions, deps singboxDepend
 			return err
 		}
 		if role != db.RoleAgent {
+			if err := migration.PrepareLock(ctx, dataDir); err != nil {
+				return fmt.Errorf("prepare master migration lock: %w", err)
+			}
 			if _, err := app.LoadConfig(ctx, conn); err != nil {
 				return err
 			}

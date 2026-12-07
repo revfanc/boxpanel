@@ -25,9 +25,8 @@ type Options struct {
 	// It must return JSON for unmatched routes. If nil, all API requests get
 	// the default JSON 404 without falling back to the frontend.
 	API http.Handler
-	// HSTS reports whether the certificate currently served is trusted. Sending
-	// Strict-Transport-Security while the self-signed fallback is active would
-	// make browsers refuse the certificate warning and lock the operator out.
+	// An ACME connection can clear the HSTS policy issued by older panels
+	// before the operator switches back to the self-signed certificate.
 	HSTS func() bool
 }
 
@@ -176,7 +175,7 @@ func (h *handler) setHeaders(w http.ResponseWriter, r *http.Request) {
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	if r.TLS != nil && h.hsts() {
-		header.Set("Strict-Transport-Security", "max-age=31536000")
+		header.Set("Strict-Transport-Security", "max-age=0")
 	}
 }
 

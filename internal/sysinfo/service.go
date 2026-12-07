@@ -140,6 +140,8 @@ func (s *Service) Check(ctx context.Context) (Check, error) {
 	}
 	if !s.supported() {
 		add("platform", "warn", "当前为开发环境或非 Linux 系统", "请在 Linux VPS 上运行生产模式后执行完整自检；当前不会修改系统配置。")
+		report := harden.UnsupportedReport()
+		result.Hardening = &report
 		return result, nil
 	}
 	data, err := s.opts.Files.ReadFile("/etc/os-release")

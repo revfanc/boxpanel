@@ -81,6 +81,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: make tools lint test build
+      - name: Verify the generated panel sandbox under systemd
+        if: runner.os == 'Linux'
+        run: |
+          go test -c -o "$RUNNER_TEMP/singbox.test" ./internal/singbox
+          sudo env BOXPANEL_SANDBOX_TEST=1 "$RUNNER_TEMP/singbox.test" -test.run '^TestPanelSystemdSandbox$' -test.v
       - name: Verify routed traffic against Linux kernel counters
         if: runner.os == 'Linux'
         run: |

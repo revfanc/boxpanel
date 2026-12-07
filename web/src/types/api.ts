@@ -28,7 +28,7 @@ export interface BBR { enabled: boolean; available: boolean }
 export interface CheckItem { id: string; level: 'ok' | 'warn' | 'error'; title: string; hint: string; action?: 'enable_bbr' }
 export interface HostHardening {
   supported: boolean
-  ssh: { port: number; password_auth: boolean; root_login: string; pubkey_auth: boolean; key_users: number }
+  ssh: { port: number; password_auth: boolean; root_login: string; pubkey_auth: boolean; key_users: number; key_users_known?: boolean }
   items: { id: string; level: 'ok' | 'warn' | 'error'; title: string; hint: string }[]
 }
 export interface SystemCheck extends PublicIPs {

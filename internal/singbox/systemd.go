@@ -283,7 +283,7 @@ func GenerateUnits(paths UnitPaths) (map[string][]byte, error) {
 	if unitDir == "" {
 		unitDir = DefaultUnitDir
 	}
-	writable := []string{parentDir(paths.Database), parentDir(paths.Config), parentDir(paths.CertFile), parentDir(paths.KeyFile), parentDir(paths.PanelBinary), parentDir(paths.Binary), unitDir, "/etc/sysctl.d"}
+	writable := []string{parentDir(paths.Database), parentDir(paths.Config), parentDir(paths.CertFile), parentDir(paths.KeyFile), parentDir(paths.PanelBinary), parentDir(paths.Binary), unitDir, "/etc/sysctl.d", "/etc/ufw"}
 	if paths.DataDir != "" {
 		writable = append(writable, paths.DataDir)
 	}

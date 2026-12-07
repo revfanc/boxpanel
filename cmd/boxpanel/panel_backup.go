@@ -48,7 +48,7 @@ func (p *panelBackups) Restore(ctx context.Context, data []byte, pass string) er
 			p.queued.Store(false)
 		}
 	}()
-	stage, _, err := backup.StageEncoded(ctx, filepath.Dir(p.opts.paths.DataDir), data, pass, true)
+	stage, _, err := backup.StageEncoded(ctx, p.opts.paths.DataDir, data, pass, true)
 	if err != nil {
 		return err
 	}

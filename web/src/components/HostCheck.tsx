@@ -17,7 +17,7 @@ export function HostCheckPanel() {
       {[[t.host.port, String(hardening.ssh.port)],
         [t.host.password, hardening.ssh.password_auth ? t.host.allowed : t.host.closed],
         [t.host.rootLogin, hardening.ssh.root_login],
-        [t.host.keys, String(hardening.ssh.key_users)]].map(([label, value]) => <div key={label} className="min-w-0">
+        [t.host.keys, hardening.ssh.key_users_known === false ? t.host.unknown : String(hardening.ssh.key_users)]].map(([label, value]) => <div key={label} className="min-w-0">
           <dt className="text-muted-foreground">{label}</dt>
           <dd className="mt-1 break-words font-medium">{value}</dd>
         </div>)}
