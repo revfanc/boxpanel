@@ -32,7 +32,8 @@ const (
 	MaxHeartbeatBody        = 4 << 20
 	MaxTrafficUsers         = 10_000
 	ExitTargetProtocol      = exitlink.ExitTargetProtocol
-	ProtocolVersion         = ExitTargetProtocol
+	UDPProbeProtocol        = exitlink.UDPProbeProtocol
+	ProtocolVersion         = UDPProbeProtocol
 	MinNodeProtocol         = 2
 	MinMasterProtocol       = 2
 	InterfaceSamplesPath    = Prefix + "/interface-samples"

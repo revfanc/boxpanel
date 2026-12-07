@@ -468,17 +468,16 @@ check 只校验格式，不启动 TUN、不连接节点、不下载 rule-set。
 | selector / urltest `type/tag/outbounds/default/url/interval/tolerance` | [Selector](https://sing-box.sagernet.org/configuration/outbound/selector/)、[URLTest](https://sing-box.sagernet.org/configuration/outbound/urltest/)；proxy 默认为首个节点，可选测速组参数见 §4.3 |
 | VLESS `server/server_port/uuid/flow/tls` | [VLESS](https://sing-box.sagernet.org/configuration/outbound/vless/)、[TLS](https://sing-box.sagernet.org/configuration/shared/tls/)；Vision、Reality 公钥和首个 short ID、uTLS 指纹；绝不包含服务器私钥 |
 | Hysteria2 `server/password/up_mbps/down_mbps/obfs/tls/server_ports` | [Hysteria2](https://sing-box.sagernet.org/configuration/outbound/hysteria2/)；TLS 内嵌已生效证书 PEM、SNI、h3，不设置 insecure；端口跳跃时仅输出 server_ports，省略冲突的 server_port |
-| mihomo VLESS / Reality | [VLESS](https://wiki.metacubex.one/config/proxies/vless/)、[TLS](https://wiki.metacubex.one/config/proxies/tls/)；network=tcp、udp=true、packet-encoding=xudp、Vision、servername、client-fingerprint、reality-opts.public-key/short-id |
+| mihomo VLESS / Reality | [VLESS](https://wiki.metacubex.one/config/proxies/vless/)、[TLS](https://wiki.metacubex.one/config/proxies/tls/)；TCP 传输、Vision、servername、client-fingerprint、reality-opts.public-key/short-id。支持 UDP 的线路使用 XUDP。 |
 | mihomo Hysteria2 | [Hysteria2](https://wiki.metacubex.one/config/proxies/hysteria2/)；ports 用 `start-end`，up/down 仅正数，obfs=salamander 与 obfs-password；skip-cert-verify=false + fingerprint，按官方 TLS 文档固定叶证书指纹，无需系统信任自签根 |
 | mihomo rule-providers | [规则集合](https://wiki.metacubex.one/config/rule-providers/)；type=http、format=yaml、behavior=domain/ipcidr、interval 为整秒、proxy=节点选择；始终使用 MetaCubeX（T6.5） |
 
 补齐的输入与输出约定：
 
-- **不生成 `multiplex`（mux）**：sing-box 客户端默认关闭；mihomo 只有显式配置 `smux` 才启用。
-  面板订阅因此永远不开启 mux，服务端也没有对应开关。若软路由上的第三方客户端
-  （Passwall/OpenClash/Xray 内核）自行开了 mux，服务端收到的是 legacy mux 连接，
-  客户端异常断开时 `boxpanel-singbox` 日志会出现含 `mux` 的 EOF 报错——这是客户端行为，
-  请在客户端关闭 mux（或改用面板订阅）后观察日志是否消失。
+- VLESS 订阅省略 sing-box 的 `multiplex` 与 mihomo 的 `smux`。mihomo 使用 XUDP 转发 UDP 时也会建立 VLESS Mux 连接。
+  服务端的 `mux connection closed: read frame header: EOF` 表示读取下一帧时连接已关闭。排查时请对照客户端的 UDP 连接和入站的出口策略。[mihomo v1.19.33 实现](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/adapter/outbound/vless.go#L410-L434)
+- 下载订阅时逐条检查入站规则和默认出口。配置为阻断且所有可达路径都阻断同一种流量时，才收窄该节点的能力。HTTP/HTTPS 的 UDP 限制立即生效。探测故障须有近期样本、已应用阻断并持续至少 10 分钟。允许故障回退直连或存在直连分流时保留两种能力。两种流量都持续阻断的节点暂时从订阅中移除，恢复后在下次刷新时重新出现。协议 8 入口的故障阻断覆盖整条链路。已同步且目标配置不可用的路径也按两种协议均阻断处理。
+- sing-box 的 VLESS 和 Hysteria2 出站用 `network: "tcp"` 或 `"udp"` 限制业务流量。mihomo 的 VLESS 用 `udp: false`，Hysteria2 通过 `disable-udp` 选择组关闭 UDP 业务，连接入口仍使用 QUIC。订阅中含仅 TCP 节点时，代理规则后追加相同匹配条件的 REJECT，防止切换节点后跳过代理规则而误走直连。mihomo 节点缺少单独禁用 TCP 业务的选项，单节点 URI 也无法表达完整的路由策略，这些流量由入口执行限制。[mihomo 规则匹配](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/tunnel/tunnel.go#L624-L648)
 
 - `rules` 更新是整体替换；三种预设、两种源之外的值拒绝。DNS 仅接受无凭证的 HTTPS URL，
   支持域名、IPv4/IPv6、端口与路径。sing-box 1.14.4 将 DoH 的 `path` 作为 URL 路径编码，保存时拒绝含查询串的 DNS 地址，包括末尾单独的 `?`。路径中的 `%3F` 可用。
@@ -679,9 +678,11 @@ IP 分流使用 RIPE RIS 观察到的 BGP 起源前缀。Netflix 使用 Open Con
 
 选择外部代理时，入口按同一分流规则、用户计量标记和故障策略生成出站。SOCKS5 使用 `type: socks`、`version: "5"`。HTTP 使用 `type: http` 和 CONNECT。HTTPS 另设 `tls.enabled`、`tls.server_name` 并验证代理证书。按配置传入用户名和密码。外部代理只配置出站，无需分配内部监听端口。
 
-HTTP 和 HTTPS 出口只转发 TCP。SOCKS5 的 UDP 取决于上游是否支持 UDP ASSOCIATE。「测试连接」由主控本机通过代理发起 HTTPS 请求，只验证 TCP、认证及这次请求实际使用的出口 IP。配置生效后的定时探测继续使用内核专用出站。域名由上游代理解析，代理端的目标地址访问控制由提供商管理。
+入口按「入口、出口、配置修订」保存能力。HTTP/HTTPS 的 CONNECT 只转发 TCP。SOCKS5 和托管 Shadowsocks 出口通常每 90 秒探测一次，每轮轮询最多八条路径。探测经同一出站参数向 Cloudflare、Google 的 STUN 服务依次尝试 UDP Binding，收到有效应答即成功。TCP 沿用每 30 秒的 HTTPS 探测。两个协议独立累计，连续两轮失败才调整对应路由，一轮成功即可恢复。探测始终经过原出口，故障回退后仍能发现恢复。UDP 超过 5 分钟无新样本时面板显示待确认。[锁定版本的 STUN 实现](https://github.com/SagerNet/sing-box/blob/v1.14.4/common/stun/stun.go)
 
-分流到 HTTP 或 HTTPS 出口时，生成的规则在同样的入站（及计量模式的用户）条件下追加一条 `network: ["udp"]` 的 `reject`，位置在该出站的 `route` 规则之前。内核无法用这类出口拨号 UDP，若不拦截，每个 UDP 包都会产生一条 `UDP is not supported by outbound` 错误，客户端还要等失败才回退。显式 `reject` 让客户端立即改走 TCP，日志保持干净。SOCKS5 与托管 Shadowsocks 出站声明支持 UDP，不加这条规则。
+入口保留规则顺序、用户计量和回退直连的私网保护。仅一种协议探测失败时，按入站配置阻断该协议或将它回退直连，健康协议继续使用原出口。HTTP/HTTPS 正常时，命中它的 UDP 直接拒绝；只有确认链路故障且显式允许回退时才使用直连。应用程序是否改用 TCP 由其自身决定。
+
+主控的「测试连接」使用草稿参数，分别检查 HTTPS 出口 IP 和 SOCKS5 UDP 往返。主控与各入口的网络位置可能不同，路由和订阅使用入口报告。
 
 [sing-box 1.14.4 SOCKS 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/socks.md) · [HTTP 出站](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/outbound/http.md)
 

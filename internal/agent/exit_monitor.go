@@ -31,6 +31,7 @@ type ExitMonitor struct {
 	DetectIP        sysinfo.IPProbe
 	ManageAddresses bool
 	nextIPProbe     time.Time
+	nextUDPPath     int
 	nextRuleRefresh map[string]time.Time
 	fetchRules      func(context.Context, string) (exitlink.DestinationRules, error)
 	BootID          string
@@ -40,6 +41,7 @@ type ExitMonitor struct {
 
 	// Test seams for the loopback controller and kernel.
 	probe    func(context.Context, int, string, exitlink.Revision) (bool, error)
+	probeUDP func(context.Context, string, exitlink.Instance) (bool, error)
 	counters func(context.Context) (firewall.ExitCounters, bool, error)
 	now      func() time.Time
 }
@@ -97,7 +99,7 @@ func (m ExitMonitor) currentTime() time.Time {
 	return time.Now()
 }
 
-func (m ExitMonitor) checkLink(ctx context.Context) error {
+func (m *ExitMonitor) checkLink(ctx context.Context) error {
 	config, err := db.ReadLocalExit(ctx, m.Reader)
 	if err != nil || len(config.Targets) == 0 {
 		return err
@@ -113,18 +115,31 @@ func (m ExitMonitor) checkLink(ctx context.Context) error {
 	outbounds := config.Targets
 	// Probe independent paths together so one timeout does not delay every path.
 	results := make([]error, len(outbounds))
+	// Rotate the bounded UDP batch. Slow UDP targets must not queue the next
+	// TCP health round behind every other target on a busy entry.
+	udpBatch := make(map[int]bool)
+	for range outbounds {
+		i := m.nextUDPPath % len(outbounds)
+		m.nextUDPPath = (i + 1) % len(outbounds)
+		if !outbounds[i].Unavailable && exitlink.SupportsUDP(outbounds[i].Kind) {
+			udpBatch[i] = true
+			if len(udpBatch) == 8 {
+				break
+			}
+		}
+	}
 	var wg sync.WaitGroup
 	for i, out := range outbounds {
 		if out.Unavailable {
 			continue
 		}
-		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out) })
+		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out, udpBatch[i]) })
 	}
 	wg.Wait()
 	return errors.Join(results...)
 }
 
-func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Instance) error {
+func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string, out exitlink.Instance, sampleUDP bool) error {
 	revision := out.Revision
 	readProbe := func(q db.SettingsDB) (exitlink.Probe, error) {
 		return db.ReadProbe(ctx, q, out.Target)
@@ -143,6 +158,25 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 	}
 	now := m.currentTime()
 	result := before.WithResult(revision, now, success)
+	if sampleUDP && (result.UDP.CheckedAt == 0 || now.Sub(time.Unix(result.UDP.CheckedAt, 0)) >= exitlink.UDPProbeEvery) {
+		probeUDPFunc := m.probeUDP
+		if probeUDPFunc == nil {
+			probeUDPFunc = probeUDP
+		}
+		run, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ok, udpErr := probeUDPFunc(run, m.SingboxBinary, out)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now = m.currentTime()
+		result.CheckedAt = now.Unix()
+		if udpErr == nil {
+			result.UDP = result.UDP.Observe(now, ok)
+		} else if m.Logger != nil {
+			m.Logger.Warn("出口 UDP 探测未完成，请检查入口的内核与 DNS。", "target", out.Target)
+		}
+	}
 	if success && m.probe == nil && (result.IPCheckedAt == 0 || now.Unix()-result.IPCheckedAt >= 300) {
 		result.IPCheckedAt = now.Unix()
 		if ip, err := probeOutboundIP(ctx, m.SingboxBinary, out); err == nil {
@@ -183,9 +217,17 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 			})
 		}
 	}
-	if result.Available != nil && result.PolicyDown != !*result.Available {
+	tcpChanged := result.Available != nil && result.PolicyDown != !*result.Available
+	udp := result.Capabilities(out.Kind, now).UDP
+	udpChanged := udp == exitlink.Unavailable && !result.UDP.PolicyDown || udp == exitlink.Available && result.UDP.PolicyDown
+	if tcpChanged || udpChanged {
 		applied := result
-		applied.PolicyDown = !*result.Available
+		if tcpChanged {
+			applied.PolicyDown = !*result.Available
+		}
+		if udpChanged {
+			applied.UDP.PolicyDown = udp == exitlink.Unavailable
+		}
 		err = m.Manager.Apply(ctx, update(applied))
 		if err != nil && !errors.Is(err, errObsoleteExitProbe) {
 			// Report the observed outage even when the core rejects the route

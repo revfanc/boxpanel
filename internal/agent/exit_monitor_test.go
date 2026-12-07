@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -169,7 +171,9 @@ func TestExitMonitorDebouncesAndRetriesPolicy(t *testing.T) {
 	var success, switchAddress bool
 	var transitions []bool
 	applier := &exitMonitorApplier{writer: conn}
-	monitor := ExitMonitor{Writer: conn, Reader: conn, Manager: applier, now: func() time.Time { return now },
+	monitor := ExitMonitor{Writer: conn, Reader: conn, Manager: applier, probeUDP: func(context.Context, string, exitlink.Instance) (bool, error) {
+		return false, errors.New("not sampled")
+	}, now: func() time.Time { return now },
 		probe: func(_ context.Context, port int, secret string, revision exitlink.Revision) (bool, error) {
 			if port != 2053 || secret != "test-secret" || revision != (exitlink.Revision{Target: "s:2", Version: 1}) {
 				t.Fatal("incorrect local probe target")
@@ -337,5 +341,146 @@ func TestForwardedTrafficPerListener(t *testing.T) {
 		if err := tx.QueryRow("SELECT forwarded_up,forwarded_down FROM exit_links WHERE id=?", id).Scan(&got.Up, &got.Down); err != nil || got != want {
 			t.Fatalf("link %d forwarded %+v want %+v: %v", id, got, want, err)
 		}
+	}
+}
+
+func TestExitMonitorRotatesUDPBatch(t *testing.T) {
+	ctx := t.Context()
+	conn := monitorDB(t)
+	for id := 1; id <= 9; id++ {
+		if _, err := conn.Exec(`INSERT INTO proxies(id,name,proxy) VALUES(?,?, '{"type":"socks5","host":"proxy.example","port":1080}');
+			INSERT INTO exit_links(entry_id,proxy_id) VALUES(1,?)`, id, fmt.Sprint(id), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetSetting(ctx, conn, db.ClashAPIPort, 2053); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, conn, db.ClashAPISecret, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	m := ExitMonitor{Writer: conn, Reader: conn, now: func() time.Time { return now },
+		probe:    func(context.Context, int, string, exitlink.Revision) (bool, error) { return true, nil },
+		probeUDP: func(context.Context, string, exitlink.Instance) (bool, error) { return true, nil }}
+	for _, want := range []int{8, 9} {
+		if err := m.checkLink(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := conn.QueryRow("SELECT count(*) FROM exit_links WHERE udp_sample IS NOT NULL").Scan(&count); err != nil || count != want {
+			t.Fatalf("sampled %d paths, want %d (%v)", count, want, err)
+		}
+		now = now.Add(exitlink.ProbeEvery)
+	}
+}
+
+func TestExitMonitorIndependentNetworks(t *testing.T) {
+	ctx := t.Context()
+	conn := monitorDB(t)
+	if _, err := conn.Exec(`INSERT INTO proxies(id,name,proxy) VALUES(17,'test','{"type":"socks5","host":"proxy.example","port":1080}');
+		INSERT INTO exit_links(entry_id,proxy_id) VALUES(1,17)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, conn, db.ClashAPIPort, 2053); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(ctx, conn, db.ClashAPISecret, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	tcp, udp := true, false
+	applier := &exitMonitorApplier{writer: conn}
+	count := 0
+	m := ExitMonitor{Writer: conn, Reader: conn, Manager: applier, now: func() time.Time { return now },
+		probe:    func(context.Context, int, string, exitlink.Revision) (bool, error) { return tcp, nil },
+		probeUDP: func(context.Context, string, exitlink.Instance) (bool, error) { count++; return udp, nil }}
+	check := func(advance time.Duration, tcpDown, udpDown bool, wantErr error) {
+		t.Helper()
+		now = now.Add(advance)
+		if err := m.checkLink(ctx); !errors.Is(err, wantErr) {
+			t.Fatal(err)
+		}
+		p, err := db.ReadProbe(ctx, conn, "p:17")
+		if err != nil || p.PolicyDown != tcpDown || p.UDP.PolicyDown != udpDown {
+			t.Fatalf("wrong applied local policy %+v: %v", p, err)
+		}
+		var raw sql.NullString
+		if err := conn.QueryRow("SELECT udp_sample FROM exit_links WHERE target='p:17'").Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := db.DecodeUDPSample(raw)
+		if err != nil || stored.CheckedAt != p.UDP.CheckedAt || stored.PolicyDown != udpDown {
+			t.Fatal("master sample and entry policy differ", err)
+		}
+	}
+	check(0, false, false, nil)
+	applier.err = errors.New("apply failed")
+	check(exitlink.UDPProbeEvery, false, false, applier.err)
+	applier.err = nil
+	check(exitlink.ProbeEvery, false, true, nil)
+	if count != 2 {
+		t.Fatal("retry should use saved observation")
+	}
+	udp = true
+	check(exitlink.UDPProbeEvery, false, false, nil)
+	tcp = false
+	check(exitlink.ProbeEvery, false, false, nil)
+	check(exitlink.ProbeEvery, true, false, nil)
+	tcp = true
+	check(exitlink.ProbeEvery, false, false, nil)
+	if applier.attempts != 5 {
+		t.Fatal("extra or missing config transactions", applier.attempts)
+	}
+	// A gap in sampling restarts the subscription hold without raising a
+	// second alert for the same unresolved TCP outage.
+	tcp = false
+	check(exitlink.ProbeEvery, false, false, nil)
+	check(exitlink.ProbeEvery, true, false, nil)
+	incident := now.Unix()
+	check(exitlink.ProbeExpires+time.Second, true, false, nil)
+	var since, alert int64
+	if err := conn.QueryRow("SELECT tcp_down_since,incident_at FROM exit_links WHERE target='p:17'").Scan(&since, &alert); err != nil || since != now.Unix() || alert != incident {
+		t.Fatal("TCP observation gap affected alert or subscription timing", since, alert, err)
+	}
+
+	udp = false
+	check(exitlink.UDPProbeEvery, true, false, nil)
+	applier.err = errors.New("cannot apply")
+	check(exitlink.UDPProbeEvery, true, false, applier.err)
+	applier.err = nil
+	m.probeUDP = func(context.Context, string, exitlink.Instance) (bool, error) {
+		return false, errors.New("probe unavailable")
+	}
+	check(exitlink.UDPProbeExpires+time.Second, true, false, nil)
+
+}
+
+func TestExitReportNegotiatesUDP(t *testing.T) {
+	conn := monitorDB(t)
+	ctx := t.Context()
+	target := exitlink.Instance{Revision: exitlink.Revision{Target: "p:5", Version: 13}}
+	if err := db.SetSetting(ctx, conn, db.AgentExit, exitlink.Configuration{Targets: []exitlink.Instance{target}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	p := exitlink.Probe{}.WithResult(target.Revision, now, true)
+	p.UDP = p.UDP.Observe(now, true)
+	if err := (ExitMonitor{Writer: conn}).update(ctx, func(ctx context.Context, tx *sql.Tx) error { return db.SaveProbe(ctx, tx, p) }); err != nil {
+		t.Fatal(err)
+	}
+	n := Node{Reader: conn, masterProtocol: UDPProbeProtocol}
+	report := n.exitReport(ctx)
+	if report == nil || !report.Valid(UDPProbeProtocol) || report.Valid(ExitTargetProtocol) || len(report.Probes) != 1 || report.Probes[0].UDP.CheckedAt == 0 {
+		t.Fatal("new node did not report validated UDP state")
+	}
+	n.masterProtocol = ExitTargetProtocol
+	legacy := n.exitReport(ctx)
+	if legacy == nil || !legacy.Valid(ExitTargetProtocol) || len(legacy.Probes) != 1 {
+		t.Fatal("lost legacy TCP report")
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil || bytes.Contains(raw, []byte(`"udp"`)) {
+		t.Fatal("sent UDP extension to an old master")
 	}
 }

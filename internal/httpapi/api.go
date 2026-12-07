@@ -50,7 +50,8 @@ type Options struct {
 	DB            *sql.DB
 	ReadDB        *sql.DB // independent read-only WAL pool
 	Applier       Applier
-	ProbeProxy    func(context.Context, exitlink.ProxyEndpoint) (netip.Addr, error)
+	ProbeProxy    func(context.Context, exitlink.ProxyEndpoint) (agent.ProxyTest, error)
+	SingboxBinary string
 	RealityProbe  reality.Probe
 	// RealityLookup resolves Reality targets on save to refuse Cloudflare-hosted
 	// ones. Nil skips the check (tests without network).
@@ -78,7 +79,9 @@ type adminKey struct{}
 
 func New(service *auth.Service, opts Options) http.Handler {
 	if opts.ProbeProxy == nil {
-		opts.ProbeProxy = agent.TestProxy
+		opts.ProbeProxy = func(ctx context.Context, p exitlink.ProxyEndpoint) (agent.ProxyTest, error) {
+			return agent.TestProxyNetworks(ctx, opts.SingboxBinary, p)
+		}
 	}
 	if opts.RealityProbe == nil {
 		opts.RealityProbe = reality.NewProbe(reality.ProbeOptions{})

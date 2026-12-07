@@ -163,14 +163,6 @@ func (o Instance) Validate() error {
 	return nil
 }
 
-// ForwardsUDP reports whether the generated outbound can carry UDP at all.
-// HTTP and HTTPS proxies tunnel TCP only, so sing-box rejects every UDP flow
-// routed there; managed links use Shadowsocks and SOCKS5 is left to the
-// upstream to accept or refuse.
-func (o Instance) ForwardsUDP() bool {
-	return o.External == nil || o.External.Type == "socks5"
-}
-
 func validateEndpoint(address string, port int, password string) error {
 	ip, err := netip.ParseAddr(address)
 	if err != nil || !ip.IsValid() || ip.Zone() != "" || ip.Is4In6() || ip.IsUnspecified() || ip.IsMulticast() {
@@ -195,21 +187,18 @@ func NewPassword() (string, error) {
 }
 
 type Probe struct {
-	IPCheckedAt int64  `json:"ip_checked_at,omitempty"`
-	Target      Target `json:"target"`
-	Version     int64  `json:"revision"`
-	ExitIP      string `json:"exit_ip,omitempty"`
-	CheckedAt   int64  `json:"checked_at"`
-	Failures    int    `json:"failures"`
-	Available   *bool  `json:"available,omitempty"`
-	PolicyDown  bool   `json:"policy_down,omitempty"`
+	UDP         UDPSample `json:"udp,omitzero"`
+	IPCheckedAt int64     `json:"ip_checked_at,omitempty"`
+	Target      Target    `json:"target"`
+	Version     int64     `json:"revision"`
+	ExitIP      string    `json:"exit_ip,omitempty"`
+	CheckedAt   int64     `json:"checked_at"`
+	Failures    int       `json:"failures"`
+	Available   *bool     `json:"available,omitempty"`
+	PolicyDown  bool      `json:"policy_down,omitempty"`
 }
 
 func (p Probe) Revision() Revision { return Revision{p.Target, p.Version} }
-
-func (p Probe) DownFor(revision Revision) bool {
-	return p.Revision() == revision && p.PolicyDown
-}
 
 // WithResult waits for two failures before changing the policy. A successful
 // probe recovers immediately.

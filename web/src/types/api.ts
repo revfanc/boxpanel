@@ -167,7 +167,7 @@ export interface TrafficHistory {
 }
 export type ExitPreset = 'ai' | 'streaming'
 export type ExitFailure = 'block' | 'direct'
-export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'removed' | 'address_required' | 'stale' | 'upgrade_required' | 'policy_pending'
+export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable' | 'removed' | 'address_required' | 'stale' | 'upgrade_required' | 'partial' | 'policy_pending'
 export interface DestinationMatch {presets: ExitPreset[]; domains: string[]; domain_suffixes: string[]}
 export type ProxyProtocol = 'socks5' | 'http' | 'https'
 export interface ExternalProxy {
@@ -179,7 +179,10 @@ export interface ExternalProxy {
 }
 export type ExitTarget = 'direct' | `p:${number}` | `s:${number}`
 export type TargetReason = 'self' | 'removed' | 'upgrade_required' | 'address_required'
-export interface TargetChoice { inbound_count?: number; unhealthy?: number; pending?: number; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
+export type ExitNetworkState = 'unknown' | 'available' | 'unavailable' | 'unsupported'
+export interface ExitCapabilities { tcp: ExitNetworkState; udp: ExitNetworkState }
+export interface ProxyTestResult extends ExitCapabilities { ip?: string }
+export interface TargetChoice extends Partial<ExitCapabilities> { inbound_count?: number; unhealthy?: number; pending?: number; target: ExitTarget; name: string; reason?: TargetReason; status?: ExitLinkStatus }
 export interface ExitTargets {direct: 'direct'; servers: TargetChoice[]; proxies: TargetChoice[]}
 export interface InboundRoutePolicy {
   default: ExitTarget
@@ -187,6 +190,7 @@ export interface InboundRoutePolicy {
   rules: { match: DestinationMatch; target: ExitTarget }[]
 }
 export interface SavedProxy {
+  paths?: ({ entry_id: number; entry: string } & ExitCapabilities)[]
   id: number; name: string; proxy: ExternalProxy
   inbound_count: number; unhealthy: number; pending: number
 }

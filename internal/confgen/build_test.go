@@ -113,7 +113,7 @@ func TestServerGolden(t *testing.T) {
 		}},
 		{"no_inbounds", func(s *Snapshot, _ *Options) { s.Inbounds = nil }},
 	}
-	for _, name := range []string{"managed_route", "ordered_routes", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "route_meters"} {
+	for _, name := range []string{"managed_route", "ordered_routes", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "udp_fallback_metered", "tcp_down_split", "route_meters"} {
 		cases = append(cases, goldenCase{name, func(s *Snapshot, o *Options) {
 			s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
 			hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:32", Version: 1}, Kind: "server", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32))}
@@ -135,16 +135,26 @@ func TestServerGolden(t *testing.T) {
 					p.Failure = "direct"
 				}
 				if name == "probe_down_direct" || name == "probe_down_block" {
-					s.Probes = map[exitlink.Target]exitlink.Probe{ext.Target: {Target: ext.Target, Version: ext.Version, PolicyDown: true}}
+					s.Probes = map[exitlink.Target]exitlink.Probe{ext.Target: {Target: ext.Target, Version: ext.Version, PolicyDown: true, UDP: exitlink.UDPSample{PolicyDown: true}}}
+				}
+				if name == "udp_fallback_metered" || name == "tcp_down_split" {
+					p.Failure = exitlink.Fallback
+					s.Probes = map[exitlink.Target]exitlink.Probe{ext.Target: {Target: ext.Target, Version: ext.Version, PolicyDown: name == "tcp_down_split", UDP: exitlink.UDPSample{CheckedAt: 100, PolicyDown: name == "udp_fallback_metered"}}}
+					if name == "tcp_down_split" {
+						p.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.example"}}, Target: exitlink.Direct}}
+					}
 				}
 				s.Exit.Targets = []exitlink.Instance{ext}
 				p.Default = ext.Target
 			}
 			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: p}
-			if name == "route_meters" {
+			if name == "route_meters" || name == "udp_fallback_metered" {
 				o.RouteMeters = map[MeterKey]int64{}
 				for i, k := range MeterKeys(*s, o.Now.Unix()) {
 					o.RouteMeters[k] = int64(i + 1)
+				}
+				if name == "udp_fallback_metered" && len(o.RouteMeters) != 2 {
+					t.Fatal("expected separate UDP fallback and TCP exit meters")
 				}
 			}
 		}})

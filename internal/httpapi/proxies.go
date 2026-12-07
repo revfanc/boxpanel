@@ -160,13 +160,13 @@ func (a *api) testProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tx.Rollback()
-	ip, err := a.opts.ProbeProxy(ctx, d.External)
+	result, err := a.opts.ProbeProxy(ctx, d.External)
 	if err != nil {
-		writeError(w, 422, "proxy_test_failed", "未能通过此代理取得公网 IP", "请检查代理地址、认证信息，以及主控到代理的网络连接后重试。")
+		writeError(w, 422, "proxy_test_failed", "通过此代理的 TCP 和 UDP 测试均未成功", "请检查代理地址、认证信息，以及主控到代理的网络连接后重试。")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]string{"ip": ip.String()})
+	writeJSON(w, 200, result)
 }
 
 func (a *api) exitTargets(w http.ResponseWriter, r *http.Request) {

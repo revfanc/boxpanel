@@ -44,6 +44,8 @@ func TestExitLoopback(t *testing.T) {
 	for _, tc := range []struct {
 		name, failure       string
 		down                bool
+		udpHost             string
+		udpDown             bool
 		reachable, rejected []string
 	}{
 		{name: "inbound", failure: exitlink.Block, reachable: []string{"all.test", "fallback.exit-path.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
@@ -51,6 +53,8 @@ func TestExitLoopback(t *testing.T) {
 			reachable: []string{"chatgpt.com", "claude.ai", "ai.exit-path.test", "direct.test", "xyexit-path.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
 		{name: "socks5", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "all", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
+		{name: "udp_fallback", failure: exitlink.Fallback, udpDown: true, udpHost: "fallback.exit-path.test", reachable: []string{"all.test"}, rejected: []string{"fallback.exit-path.test"}},
+		{name: "tcp_fallback", failure: exitlink.Fallback, down: true, udpHost: "all.test", reachable: []string{"fallback.exit-path.test"}, rejected: []string{"all.test"}},
 		{name: "fallback", failure: exitlink.Fallback, down: true, reachable: []string{"fallback.exit-path.test"}},
 		{name: "block", failure: exitlink.Block, down: true, reachable: []string{"direct.test"},
 			rejected: []string{"chatgpt.com", "fallback.exit-path.test"}},
@@ -78,8 +82,12 @@ func TestExitLoopback(t *testing.T) {
 				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}, DomainSuffixes: []string{"exit-path.test"}}, Target: exitlink.Direct}}
 			}
 			f.snapshot.Exit = exitlink.Configuration{Targets: []exitlink.Instance{hop}, Routes: map[int64]exitlink.RoutePolicy{2: policy}}
-			if tc.down {
-				f.snapshot.Probes = map[exitlink.Target]exitlink.Probe{key.Target: {Target: key.Target, Version: 1, PolicyDown: true}}
+			if tc.down || tc.udpHost != "" {
+				p := exitlink.Probe{Target: key.Target, Version: 1, PolicyDown: tc.down, UDP: exitlink.UDPSample{PolicyDown: tc.down}}
+				if tc.udpHost != "" {
+					p.UDP = exitlink.UDPSample{CheckedAt: time.Now().Unix(), PolicyDown: tc.udpDown}
+				}
+				f.snapshot.Probes = map[exitlink.Target]exitlink.Probe{key.Target: p}
 			}
 			// A documentation-only IP stands in for the provider's published range.
 			// Only the exit maps it to the isolated listener.
@@ -127,9 +135,13 @@ func TestExitLoopback(t *testing.T) {
 			client := loopbackClient(t, f.client, "hysteria2", mixed.port())
 			client["dns"] = hostsDNS(object{})
 			relay, relayUDP := reserveDualPort(t)
+			udpHost := tc.udpHost
+			if udpHost == "" {
+				udpHost = tc.reachable[0]
+			}
 			client["inbounds"] = append(client["inbounds"].([]any), object{
 				"type": "direct", "tag": "test-udp", "network": "udp", "listen": "127.0.0.1", "listen_port": relay.port(),
-				"override_address": tc.reachable[0], "override_port": port,
+				"override_address": udpHost, "override_port": port,
 			})
 
 			exitCore := startCore(t, binary, "exit", exit, func() { internal.release(); _ = udp.Close(); exitControl.release() }, secrets)

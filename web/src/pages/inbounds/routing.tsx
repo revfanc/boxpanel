@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { zhCN as t } from '@/i18n/zh-CN'
+import { networkLabel, zhCN as t } from '@/i18n/zh-CN'
 import { exitTargetsQuery } from '@/lib/resources'
 import { ProxyEditor } from '@/pages/proxies'
 import type { DestinationMatch, InboundRoutePolicy, ExitTarget, TargetChoice, ExitFailure } from '@/types/api'
@@ -47,6 +47,7 @@ export function RoutingEditor({ serverID, value, onChange }: RoutingProps) {
   const group = (items: TargetChoice[], name: string) => items.map(item => ({
     value: item.target,
     label: [item.name, item.reason ? ex.reasons[item.reason] : item.status && ex.states[item.status],
+      item.tcp && item.udp && networkLabel({ tcp: item.tcp, udp: item.udp }),
       item.inbound_count !== undefined && item.unhealthy !== undefined && ex.proxyHealth(item.inbound_count, item.unhealthy, item.pending ?? 0),
     ].filter(Boolean).join(' · '),
     group: name, disabled: !!item.reason,

@@ -64,15 +64,15 @@ func exitOutbound(exit exitlink.Instance, tag string, mark uint32) outboundConfi
 	}
 }
 
-// ProbeConfig produces an isolated dial-only config for sing-box tools fetch.
+// ProbeConfig produces an isolated dial-only config for sing-box diagnostic tools.
 // It opens no listeners and never touches the running configuration.
-func ProbeConfig(managed exitlink.Instance) ([]byte, error) {
-	if managed.Kind != "server" || managed.Unavailable {
+func ProbeConfig(target exitlink.Instance) ([]byte, error) {
+	if target.Unavailable {
 		return nil, fmt.Errorf("invalid test hop")
 	}
-	if err := managed.Validate(); err != nil {
+	if err := target.Validate(); err != nil {
 		return nil, err
 	}
-	outbounds := []outboundConfig{exitOutbound(managed, "test", 0)}
+	outbounds := []outboundConfig{exitOutbound(target, "test", 0)}
 	return json.Marshal(map[string]any{"log": map[string]any{"disabled": true}, "outbounds": outbounds})
 }

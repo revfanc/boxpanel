@@ -17,6 +17,8 @@ type Node struct {
 	Port                     int
 	UUID, Password           string
 	Reality                  *Reality
+	TCPOnly                  bool // Every reachable exit blocks UDP.
+	UDPOnly                  bool // Every reachable exit blocks TCP.
 	Hysteria2                *confgen.Hysteria2Options
 	Certificate, Fingerprint string
 }

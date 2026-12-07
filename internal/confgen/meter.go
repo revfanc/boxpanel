@@ -15,19 +15,51 @@ type MeterKey struct {
 	Target    string
 }
 
-func outcome(s Snapshot, id exitlink.Target, failure string) (string, *exitlink.Instance) {
+type pathDecision struct {
+	target  string
+	out     *exitlink.Instance
+	network string
+}
+
+// Emit a UDP-specific decision first only when it differs from TCP. The final
+// unrestricted decision also preserves the existing single-rule config.
+func decisions(s Snapshot, id exitlink.Target, failure string) []pathDecision {
 	if id == "" || id == exitlink.Direct {
-		return "direct", nil
+		return []pathDecision{{target: "direct"}}
 	}
-	o := s.Exit.Instance(id)
-	key := string(id)
-	if o != nil && !o.Unavailable && !s.Probes[id].DownFor(o.Revision) {
-		return key, o
-	}
+	down := pathDecision{}
 	if failure == exitlink.Fallback {
-		return "fallback/" + key, nil
+		down.target = "fallback/" + string(id)
 	}
-	return "", nil
+	out := s.Exit.Instance(id)
+	if out == nil || out.Unavailable {
+		return []pathDecision{down}
+	}
+	probe := s.Probes[id]
+	if probe.Revision() != out.Revision {
+		probe = exitlink.Probe{}
+	}
+	up := pathDecision{target: string(id), out: out}
+	tcp, udp := up, up
+	applied := probe.AppliedCapabilities(out.Kind)
+	if applied.TCP == exitlink.Unavailable {
+		tcp = down
+	}
+	switch applied.UDP {
+	case exitlink.Unsupported:
+		// Only a confirmed outage permits the configured direct fallback.
+		udp = pathDecision{}
+		if applied.TCP == exitlink.Unavailable {
+			udp = down
+		}
+	case exitlink.Unavailable:
+		udp = down
+	}
+	if tcp == udp {
+		return []pathDecision{tcp}
+	}
+	udp.network = "udp"
+	return []pathDecision{udp, tcp}
 }
 
 func MeterKeys(s Snapshot, now int64) []MeterKey {
@@ -43,13 +75,15 @@ func MeterKeys(s Snapshot, now int64) []MeterKey {
 		}
 		slices.Sort(targets)
 		for _, name := range slices.Compact(targets) {
-			target, _ := outcome(s, name, p.Failure)
-			if target == "" {
-				continue
-			}
-			for _, u := range s.Users {
-				if UserEligible(u, now) {
-					keys = append(keys, MeterKey{in.ID, in.Tag, u.ID, target})
+			for _, path := range decisions(s, name, p.Failure) {
+				target := path.target
+				if target == "" {
+					continue
+				}
+				for _, u := range s.Users {
+					if UserEligible(u, now) {
+						keys = append(keys, MeterKey{in.ID, in.Tag, u.ID, target})
+					}
 				}
 			}
 		}
@@ -81,49 +115,46 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 				}
 				parts = append(parts, r)
 			}
-			target, out := outcome(s, step.Target, p.Failure)
-			base := routeRule{Type: "logical", Mode: "and", Rules: parts}
-			if target == "" {
-				base.Action = "reject"
-				cfg.Route.Rules = append(cfg.Route.Rules, base)
-				continue
-			}
-			if out != nil && !out.ForwardsUDP() {
-				// A TCP-only exit cannot dial UDP at all; rejecting here keeps
-				// one kernel error per packet out of the log and tells clients
-				// to fall back to TCP immediately.
-				udp := base
-				udp.Action = "reject"
-				udp.Rules = append(slices.Clone(parts), routeRule{Network: []string{"udp"}})
-				cfg.Route.Rules = append(cfg.Route.Rules, udp)
-			}
-			if out == nil {
-				resolve := base
-				resolve.Action, resolve.Server = "resolve", "dns-local"
-				guard := base
-				guard.Rules = append(slices.Clone(parts), routeRule{IPIsPrivate: true})
-				guard.Action = "reject"
-				cfg.Route.Rules = append(cfg.Route.Rules, resolve, guard)
-			}
-			for _, u := range users {
-				id := opts.RouteMeters[MeterKey{in.ID, in.Tag, u.ID, target}]
-				mark, err := fwmark.Route(id)
-				if err != nil {
-					return err
+			for _, path := range decisions(s, step.Target, p.Failure) {
+				target, out := path.target, path.out
+				conditions := parts
+				if path.network != "" {
+					conditions = append(slices.Clone(parts), routeRule{Network: []string{path.network}})
 				}
-				tag := "bp-meter-" + strconv.FormatInt(id, 10)
-				if !emitted[id] {
-					if out != nil {
-						cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
-					} else {
-						cfg.Outbounds = append(cfg.Outbounds, outboundConfig{Type: "direct", Tag: tag, RoutingMark: mark})
+				base := routeRule{Type: "logical", Mode: "and", Rules: conditions}
+				if target == "" {
+					base.Action = "reject"
+					cfg.Route.Rules = append(cfg.Route.Rules, base)
+					continue
+				}
+				if out == nil {
+					resolve := base
+					resolve.Action, resolve.Server = "resolve", "dns-local"
+					guard := base
+					guard.Rules = append(slices.Clone(conditions), routeRule{IPIsPrivate: true})
+					guard.Action = "reject"
+					cfg.Route.Rules = append(cfg.Route.Rules, resolve, guard)
+				}
+				for _, u := range users {
+					id := opts.RouteMeters[MeterKey{in.ID, in.Tag, u.ID, target}]
+					mark, err := fwmark.Route(id)
+					if err != nil {
+						return err
 					}
-					emitted[id] = true
+					tag := "bp-meter-" + strconv.FormatInt(id, 10)
+					if !emitted[id] {
+						if out != nil {
+							cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
+						} else {
+							cfg.Outbounds = append(cfg.Outbounds, outboundConfig{Type: "direct", Tag: tag, RoutingMark: mark})
+						}
+						emitted[id] = true
+					}
+					rule := base
+					rule.Rules = append(slices.Clone(conditions), routeRule{AuthUser: []string{u.Name}})
+					rule.Action, rule.Outbound = "route", tag
+					cfg.Route.Rules = append(cfg.Route.Rules, rule)
 				}
-				rule := base
-				rule.Rules = append(slices.Clone(parts), routeRule{AuthUser: []string{u.Name}})
-				rule.Action, rule.Outbound = "route", tag
-				cfg.Route.Rules = append(cfg.Route.Rules, rule)
 			}
 		}
 	}

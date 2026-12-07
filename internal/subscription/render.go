@@ -135,6 +135,7 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 			o["type"] = "vless"
 			o["uuid"] = n.UUID
 			o["flow"] = "xtls-rprx-vision"
+
 			o["tls"] = object{"enabled": true, "server_name": v.ServerName, "utls": object{"enabled": true, "fingerprint": v.Fingerprint}, "reality": object{"enabled": true, "public_key": v.PublicKey, "short_id": v.ShortID}}
 		} else if h := n.Hysteria2; h != nil {
 			if n.Certificate == "" {
@@ -158,6 +159,11 @@ func singboxConfig(s Snapshot, p rules.Plan) (object, error) {
 			}
 		} else {
 			return nil, fmt.Errorf("render node: unsupported protocol")
+		}
+		if n.TCPOnly {
+			o["network"] = "tcp"
+		} else if n.UDPOnly {
+			o["network"] = "udp"
 		}
 		out = append(out, o)
 	}
@@ -264,6 +270,12 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 	selectName := text["select"]
 	names := []string{}
 	proxies := []object{}
+	guardProxyRules := false
+	var tcpOnlyGroups []object
+	usedNames := map[string]bool{}
+	for _, n := range subscriptionNodes(s) {
+		usedNames[n.Name] = true
+	}
 	for i, n := range subscriptionNodes(s) {
 		if i < len(s.Nodes) {
 			names = append(names, n.Name)
@@ -275,14 +287,30 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 			o["flow"] = "xtls-rprx-vision"
 			o["network"] = "tcp"
 			o["tls"] = true
-			o["udp"] = true
-			o["packet-encoding"] = "xudp"
+			o["udp"] = !n.TCPOnly
+			if n.TCPOnly {
+				guardProxyRules = true
+			} else {
+				o["packet-encoding"] = "xudp"
+			}
 			o["servername"] = v.ServerName
 			o["client-fingerprint"] = v.Fingerprint
 			o["reality-opts"] = object{"public-key": v.PublicKey, "short-id": v.ShortID}
 		}
 		if h := n.Hysteria2; h != nil {
 			o["type"] = "hysteria2"
+			if n.TCPOnly {
+				// Mihomo's Hysteria2 adapter always advertises UDP. Its selected
+				// group can restrict payloads while the transport still uses QUIC.
+				guardProxyRules = true
+				tag := fmt.Sprintf("bp-hy2-%d", n.ID)
+				for usedNames[tag] {
+					tag += "-"
+				}
+				usedNames[tag] = true
+				o["name"] = tag
+				tcpOnlyGroups = append(tcpOnlyGroups, object{"name": n.Name, "type": "select", "disable-udp": true, "proxies": []string{tag}})
+			}
 			o["password"] = n.Password
 			o["sni"] = h.SNI
 			o["skip-cert-verify"] = false
@@ -314,6 +342,14 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 		return selectName
 	}
 	lines := []string{}
+	addRule := func(match, policy, options string) {
+		lines = append(lines, match+","+policy+options)
+		// Mihomo skips a matching rule if the selected node cannot carry UDP.
+		// Repeat its match before a later DIRECT rule can accept the datagram.
+		if guardProxyRules && policy == selectName {
+			lines = append(lines, match+",REJECT"+options)
+		}
+	}
 	policy := object{}
 	localDNS := []string{s.Rules.DNS.Local}
 	if s.Rules.DNS.Local == "https://223.5.5.5/dns-query" {
@@ -327,7 +363,8 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 	if len(s.Nodes) == 0 {
 		dnsTarget = "REJECT"
 	}
-	lines = append(lines, clashDNSRule(s.Rules.DNS.Remote, dnsTarget))
+	match, options := clashDNSMatch(s.Rules.DNS.Remote)
+	addRule(match, dnsTarget, options)
 	seenDNSHosts := map[string]bool{}
 	remoteURL, _ := rules.HTTPS(s.Rules.DNS.Remote)
 	seenDNSHosts[strings.ToLower(remoteURL.Hostname())] = true
@@ -335,7 +372,8 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 		u, _ := rules.HTTPS(resolver)
 		host := strings.ToLower(u.Hostname())
 		if !seenDNSHosts[host] {
-			lines = append(lines, clashDNSRule(resolver, "DIRECT"))
+			match, options := clashDNSMatch(resolver)
+			addRule(match, "DIRECT", options)
 			seenDNSHosts[host] = true
 		}
 	}
@@ -356,7 +394,7 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 				lines = append(lines, "IP-CIDR6,"+cidr+",DIRECT,no-resolve")
 			}
 		case "domain":
-			lines = append(lines, "DOMAIN-SUFFIX,"+r.Value+","+t)
+			addRule("DOMAIN-SUFFIX,"+r.Value, t, "")
 			key := "+." + r.Value
 			if _, exists := policy[key]; !exists {
 				resolvers := localDNS
@@ -366,11 +404,11 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 				policy[key] = resolvers
 			}
 		case "set":
-			line := "RULE-SET," + r.Value + "," + t
+			options := ""
 			if r.Value == "geoip-cn" {
-				line += ",no-resolve"
+				options = ",no-resolve"
 			}
-			lines = append(lines, line)
+			addRule("RULE-SET,"+r.Value, t, options)
 			if r.Value == "geosite-gfw" {
 				policy["rule-set:"+r.Value] = remoteDNS
 			}
@@ -401,7 +439,7 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 	if len(s.Nodes) == 0 {
 		lines = append(lines, "MATCH,REJECT")
 	} else {
-		lines = append(lines, "MATCH,"+target(p.Final))
+		addRule("MATCH", target(p.Final), "")
 	}
 	providers := object{}
 	interval, _ := rules.Interval(s.Rules.UpdateInterval)
@@ -438,12 +476,12 @@ func clashConfig(s Snapshot, p rules.Plan) object {
 			"default-nameserver": []string{"https://223.5.5.5/dns-query"},
 			"nameserver":         nameserver, "nameserver-policy": policy, "proxy-server-nameserver": localDNS,
 		},
-		"proxies": proxies, "proxy-groups": groups,
+		"proxies": proxies, "proxy-groups": append(groups, tcpOnlyGroups...),
 		"rule-providers": providers, "rules": lines,
 	}
 }
 
-func clashDNSRule(raw, target string) string {
+func clashDNSMatch(raw string) (match, options string) {
 	u, _ := rules.HTTPS(raw) // validated by rules.Build
 	host := strings.ToLower(u.Hostname())
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -451,7 +489,7 @@ func clashDNSRule(raw, target string) string {
 		if ip.Is6() {
 			kind, bits = "IP-CIDR6", "/128"
 		}
-		return kind + "," + host + bits + "," + target + ",no-resolve"
+		return kind + "," + host + bits, ",no-resolve"
 	}
-	return "DOMAIN," + host + "," + target
+	return "DOMAIN," + host, ""
 }

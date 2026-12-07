@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/revfanc/boxpanel/internal/exitlink"
 )
 
 func TestServerDetailsMigrationPreservesTrafficAndUnusedTokens(t *testing.T) {
@@ -314,7 +316,7 @@ func TestOpenRejectsV090Database(t *testing.T) {
 	// bypassed and the test would assert nothing.
 	mustExec(t, conn, `ALTER TABLE proxies ADD COLUMN via_server_id INTEGER REFERENCES servers(id);
 	 INSERT INTO proxies(name,proxy) VALUES('keep','{"type":"http","host":"proxy.example","port":8080}');
-	 DELETE FROM schema_migrations WHERE version = ?`, CurrentSchema())
+	 DELETE FROM schema_migrations WHERE version > 23`)
 	conn.Close()
 	for range 2 {
 		reopened, err := Open(t.Context(), path)
@@ -334,5 +336,22 @@ func TestOpenRejectsV090Database(t *testing.T) {
 	var name string
 	if err := reader.QueryRow("SELECT name FROM proxies").Scan(&name); err != nil || name != "keep" {
 		t.Fatal("original database changed", err)
+	}
+}
+
+func TestExitMigrationPreservesOnlyAppliedUDPPolicy(t *testing.T) {
+	conn := legacyServersDB(t)
+	migrateToVersion(t, conn, 24)
+	mustExec(t, conn, `INSERT INTO target_probes(target,sample) VALUES
+		('p:1','{"target":"p:1","revision":2,"checked_at":123,"available":false,"failures":2,"policy_down":true}'),
+		('p:2','{"target":"p:2","revision":1,"checked_at":123,"available":false,"failures":2}')`)
+	if err := Migrate(t.Context(), conn); err != nil {
+		t.Fatal(err)
+	}
+	for target, down := range map[exitlink.Target]bool{"p:1": true, "p:2": false} {
+		p, err := ReadProbe(t.Context(), conn, target)
+		if err != nil || p.UDP.CheckedAt != 0 || p.UDP.Available != nil || p.UDP.PolicyDown != down {
+			t.Fatal("incorrect inherited policy or fabricated measurement", target, err)
+		}
 	}
 }
