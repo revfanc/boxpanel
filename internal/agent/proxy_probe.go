@@ -91,14 +91,9 @@ func probeOutboundIP(ctx context.Context, binary string, target exitlink.Instanc
 	if err != nil {
 		return netip.Addr{}, ErrProxyTest
 	}
-	if binary == "" {
-		binary = singbox.DefaultBinary
-		if _, err := os.Stat(binary); errors.Is(err, os.ErrNotExist) {
-			binary, err = exec.LookPath("sing-box")
-			if err != nil {
-				return netip.Addr{}, ErrProxyTest
-			}
-		}
+	binary, err = probeBinary(binary)
+	if err != nil {
+		return netip.Addr{}, ErrProxyTest
 	}
 
 	for _, url := range []string{"https://api.ipify.org", "https://icanhazip.com"} {
@@ -123,4 +118,125 @@ func probeOutboundIP(ctx context.Context, binary string, target exitlink.Instanc
 		}
 	}
 	return netip.Addr{}, ErrProxyTest
+}
+
+func probeBinary(binary string) (string, error) {
+	if binary == "" {
+		binary = singbox.DefaultBinary
+		if _, err := os.Stat(binary); errors.Is(err, os.ErrNotExist) {
+			return exec.LookPath("sing-box")
+		}
+	}
+	return binary, nil
+}
+
+var stunTargets = []string{"stun.cloudflare.com:3478", "stun.l.google.com:19302"}
+
+// Probe through the explicit outbound, independently of the live fallback
+// policy. The pinned tool validates the STUN binding transaction and mapped
+// address. Secrets travel only on stdin; child diagnostics are not returned.
+func probeUDP(ctx context.Context, binary string, out exitlink.Instance) (bool, error) {
+	if p := out.External; p != nil {
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", p.Host)
+		if err != nil {
+			return false, err
+		}
+		ip := netip.Addr{}
+		for _, a := range addrs {
+			if ValidPublicIP(a) {
+				ip = a.Unmap()
+				break
+			}
+		}
+		if !ip.IsValid() {
+			return false, ErrProxyTest
+		}
+		pinned := *p
+		pinned.Host = ip.String()
+		out.External = &pinned
+	}
+	raw, err := confgen.ProbeConfig(out)
+	if err != nil {
+		return false, err
+	}
+	return stunThrough(ctx, binary, raw, stunTargets)
+}
+
+func stunThrough(ctx context.Context, binary string, raw []byte, targets []string) (bool, error) {
+	binary, err := probeBinary(binary)
+	if err != nil {
+		return false, err
+	}
+	for _, target := range targets {
+		run, cancel := context.WithTimeout(ctx, 6*time.Second)
+		cmd := exec.CommandContext(run, binary, "-c", "stdin", "tools", "stun", "-o", "test", "-s", target)
+		cmd.Stdin = bytes.NewReader(raw)
+		var progress bytes.Buffer
+		cmd.Stderr = &progress
+		err = cmd.Run()
+		cancel()
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		// The binding can succeed before optional NAT characterization times out.
+		_, line, found := strings.Cut(progress.String(), "\rExternal Address: ")
+		address, _, _ := strings.Cut(line, " ")
+		_, parseErr := netip.ParseAddrPort(address)
+		if err == nil || found && parseErr == nil {
+			return true, nil
+		}
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || !bytes.Contains(progress.Bytes(), []byte("==== STUN TEST ====")) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// ProxyTest is an on-demand observation from the controller; it never changes
+// the entry's independently sampled policy or revision.
+type ProxyTest struct {
+	exitlink.Capabilities
+	IP string `json:"ip,omitempty"`
+}
+
+func TestProxyNetworks(ctx context.Context, binary string, p exitlink.ProxyEndpoint) (ProxyTest, error) {
+	var result ProxyTest
+	result.Capabilities = exitlink.Probe{}.Capabilities(p.Type, time.Now())
+	out := exitlink.Instance{Revision: exitlink.Revision{Target: exitlink.ProxyTarget(1), Version: 1}, Kind: p.Type, External: &p}
+	if err := out.Validate(); err != nil {
+		return result, ErrProxyTest
+	}
+	type observation struct {
+		ok  bool
+		err error
+	}
+	var udp chan observation
+	if exitlink.SupportsUDP(p.Type) {
+		udp = make(chan observation, 1)
+		go func() {
+			run, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			ok, err := probeUDP(run, binary, out)
+			udp <- observation{ok, err}
+		}()
+	}
+	ip, err := TestProxy(ctx, p)
+	if err == nil {
+		result.TCP = exitlink.Available
+		result.IP = ip.String()
+	} else {
+		result.TCP = exitlink.Unavailable
+	}
+	if udp != nil {
+		r := <-udp
+		if r.ok && r.err == nil {
+			result.UDP = exitlink.Available
+		}
+		// A single missed round is inconclusive.
+	}
+	if err != nil && result.UDP != exitlink.Available {
+		return result, ErrProxyTest
+	}
+	return result, nil
 }

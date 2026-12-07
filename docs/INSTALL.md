@@ -693,7 +693,7 @@ systemctl is-active boxpanel-singbox.service   # 预期 active
 
 在顶级「代理」页新建代理，填写供应商给出的协议、代理主机、端口及可选账号密码。入口需要能连接该代理。供应商启用 IP 白名单时，放行使用该代理的各入口公网 IP；使用面板连接测试还需放行主控公网 IP。HTTPS 代理应使用与证书匹配的主机名。远程入口需先升级到支持节点协议 8 的版本并上报心跳。
 
-点击「测试连接」，主控本机通过代理访问 HTTPS 回显服务（api.ipify.org 或 icanhazip.com）。面板显示这次请求实际使用的公网 IP，轮换代理在后续连接中可能返回其他地址。确认后保存，并在相应入站的「出口」选择该代理。外部代理无需安装 boxpanel 或开放 VPS 入站端口。
+点击「测试连接」，主控本机通过代理访问 HTTPS 回显服务（api.ipify.org 或 icanhazip.com）。面板显示这次请求实际使用的公网 IP，轮换代理在后续连接中可能返回其他地址。SOCKS5 还测试经代理收发 UDP。协议 9 入口会通过出口访问 stun.cloudflare.com:3478 或 stun.l.google.com:19302，代理列表可查看各入口的结果。确认后保存，并在相应入站的「出口」选择该代理。外部代理无需安装 boxpanel 或开放 VPS 入站端口。
 
 使用 AI 分流时，将入口升级到 v0.7.0 或以上。入口每 24 小时通过 HTTPS 访问 raw.githubusercontent.com 和 openai.com 更新规则。已有配置中勾选 AI 的入口自动启用。首次断网使用内置快照，后续失败继续使用最后成功的数据。可在入口的 boxpanel 服务日志查看失败原因。
 

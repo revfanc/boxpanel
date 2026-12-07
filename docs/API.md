@@ -349,6 +349,8 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 
 协议 8 通过签名的 `GET /desired` 定向下发 `exit`。入口的 `targets` 仅包含本机入站引用的目标。每项为 `{target,kind,revision,address?,port?,password?,proxy?,unavailable?}`。目标是 `s:<ID>` 或 `p:<ID>`，`kind` 是 `server` 或代理协议。服务器已移除、协议不足、缺少公网地址或与入口地址族不同时，下发 `unavailable:true` 并省略拨号参数。名称只在主控显示。`routes` 按用户入站 ID 返回下文的策略；托管服务器只收到 `incoming:[{id,source,port,password}]`。同一服务器可以同时承担两个角色。空集合可以省略。
 
+协议 9 在每条探测结果中增加可选的 `udp:{checked_at,failures?,available?,down_since?,policy_down?}`。与协议 8 主控通信时省略该字段。缺少 UDP 样本的旧节点保留旧路由行为，面板将动态 UDP 能力显示为待确认。
+
 协议 8 心跳的 `exit` 可以包含 `ports`、`usage:{up,down}`、`forwarded:{<链路ID>:{up,down}}` 和 `probes:[{target,revision,checked_at,failures,available,policy_down?,exit_ip?,ip_checked_at?}]`。主控按签名入口、目标字符串和修订号记录更新的结果。连续两次失败确认故障，一次成功恢复；`policy_down` 表示已经生效的策略。端口清单是 20000–29999 范围的 1250 字节位图，经 zlib 压缩及无填充标准 Base64 编码。转发流量为绝对计数，两方向分别去重。
 
 协议 2–7 的常规心跳及升级指令继续工作。曾参与出口的低版本入口或托管节点读取期望状态时收到 426 `agent_upgrade_required`，继续运行上次生效的配置。升级至 8 后主控重新推进期望版本。未参与出口的协议 2 节点可继续同步普通入站。
@@ -396,7 +398,7 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 | GET | `/proxies/{id}` | 200，代理及健康汇总 |
 | PUT | `/proxies/{id}` | 200 `{"id":1}`，整体替换定义 |
 | DELETE | `/proxies/{id}` | 204 |
-| POST | `/proxies/test` | 200 `{"ip":"…"}`，返回 HTTPS 回显服务看到的实际出口 IP |
+| POST | `/proxies/test` | 200 `{tcp,udp,ip?}`，HTTPS 成功时返回实际出口 IP |
 | GET | `/exit-targets?server_id=<入口ID>` | 200 `{direct:"direct",servers:[…],proxies:[…]}` |
 
 代理名称全局唯一，最多 64 字节，最多新建至 64 个。示例请求体如下。
@@ -407,11 +409,11 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 
 `proxy.type` 支持 `socks5`、`http`、`https`。更新或测试已保存的代理时，可在 `proxy` 内提交 `use_saved_password:true`。协议、主机、端口、账号必须与原配置一致，且新密码须为空。
 
-列表和详情返回 `id,name,proxy,inbound_count,unhealthy,pending`。代理的认证字段为 `username,has_password`。同一入站在默认目标和多条规则中使用同一代理，只计一次引用。同一入口上的多个入站共用一次探测，异常只计一个入口。配置不可用、已确认故障、策略待生效及探测过期均计入异常。等待同步或首次探测的入口计入 `pending`。
+列表和详情返回 `id,name,proxy,inbound_count,unhealthy,pending,paths?`。每条路径包含 `{entry_id,entry,tcp,udp}`，能力值为 `available`、`unavailable`、`unknown` 或 `unsupported`。代理的认证字段为 `username,has_password`。同一入站在默认目标和多条规则中使用同一代理，只计一次引用。同一入口上的多个入站共用一次探测，异常只计一个入口。配置不可用、已确认故障、策略待生效及探测过期均计入异常。等待同步或首次探测的入口计入 `pending`。
 
-可选目标按名称排序，返回 `{target,name,reason?,status?}`，代理额外返回全局的 `inbound_count,unhealthy,pending`。`status` 表示该入口已有链路的状态。不可选原因为 `self`、`removed`、`address_required` 或 `upgrade_required`。服务器心跳离线仍可选择。每个入口和目标的一次配置故障写入一条 `exit_target_unavailable`，恢复时写入 `exit_target_recovered`。
+可选目标按名称排序，返回 `{target,name,tcp,udp,reason?,status?}`，代理额外返回全局的 `inbound_count,unhealthy,pending`。`status` 表示该入口已有链路的状态，`partial` 表示仅一种协议探测不通。不可选原因为 `self`、`removed`、`address_required` 或 `upgrade_required`。服务器心跳离线仍可选择。每个入口和目标的一次配置故障写入一条 `exit_target_unavailable`，恢复时写入 `exit_target_recovered`。
 
-测试请求提交同一份代理草稿，`name` 可省略，编辑时可加 `id` 以复用密码。主控本机用当前参数经代理访问 HTTPS 回显服务，成功返回公网 IP。网络、认证或超时失败返回 422 `proxy_test_failed`。测试不写数据库，也不触发配置生效。
+测试请求提交同一份代理草稿，`name` 可省略，编辑时可加 `id` 以复用密码。主控本机经代理测试 HTTPS，并对 SOCKS5 测试 UDP Binding。单轮 UDP 无应答为 unknown，HTTP/HTTPS 的 UDP 为 unsupported。任一协议测试成功时返回 200，两者均未成功时返回 422 `proxy_test_failed`。测试不写数据库，也不触发配置生效。
 
 删除被入站引用的代理返回 409 `proxy_in_use`，`error.inbounds` 列出引用的入站 ID。入站所在服务器与所选出口相同返回 400。创建内部监听缺少两分钟内的端口快照返回 422 `exit_ports_pending`，协议不足返回 422 `exit_upgrade_required`。写入响应沿用 `X-Boxpanel-Apply`。
 

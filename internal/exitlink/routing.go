@@ -11,7 +11,10 @@ import (
 )
 
 const MaxProxies = 64
-const ExitTargetProtocol = 8
+const (
+	ExitTargetProtocol = 8
+	UDPProbeProtocol   = 9
+)
 
 type Target string
 

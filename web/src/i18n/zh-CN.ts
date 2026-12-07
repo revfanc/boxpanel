@@ -1,3 +1,5 @@
+import type { ExitCapabilities } from '@/types/api'
+
 export const zhCN = {
   alerts: {
     settings: '服务器告警设置',
@@ -446,9 +448,10 @@ export const zhCN = {
     target: '选择出口',
     proxyHost: '代理主机', proxyPort: '代理端口', proxyUser: '用户名', proxyPassword: '密码',
     savedPassword: '已保存，留空沿用', proxyTest: '测试连接',
-    proxyTCP: '此代理仅转发 TCP。', proxyUDP: '如需转发 UDP，请向供应商确认此代理支持 SOCKS5 UDP 转发（UDP ASSOCIATE）。',
+    proxyTCP: '此代理仅转发 TCP。', proxyUDP: 'UDP 转发由入口通过此代理收发数据包验证。',
+    networkStates: { unknown: '待确认', available: '可用', unavailable: '当前不通', unsupported: '协议不支持' },
     proxyIP: (ip: string) => '主控 HTTPS 测试的出口 IP：' + ip,
-    probeHint: '入口用 HTTPS 检查出口连接。探测正常时，SOCKS5 的 UDP 转发仍可能超时。',
+    probeHint: '各入口分别探测 TCP 和 UDP。UDP 探测连续失败时，请检查对应入口、上游代理和 UDP 放行情况。',
     choose: '请选择出口', serverAddressHint: '用于客户端连接这台服务器，可填写域名或公网 IP。',
     mode: '哪些流量走此出口', all: '全部流量',
     presets: { ai: 'AI（域名与 IP 段）', streaming: '流媒体（Netflix、Disney+）' },
@@ -456,8 +459,8 @@ export const zhCN = {
     failure: '出口故障时', failures: { block: '阻断（默认）', direct: '回退到入口直连' },
     fallbackHint: '回退期间，目标站点会看到入口服务器的公网 IP。',
     reasons: { self: '本机，请选择直连', removed: '目标已移除', upgrade_required: '等待节点升级', address_required: '缺少公网地址' },
-    states: { removed: '目标已移除', address_required: '缺少公网地址', syncing: '等待两端同步', checking: '正在探测', available: '目标可用', unavailable: '目标不可用', stale: '探测结果已过期', upgrade_required: '等待节点升级', policy_pending: '出口策略待生效' },
-    testHint: '主控通过代理发起 HTTPS 请求，只验证这次 TCP 连接并显示公网 IP。UDP 转发需单独验证。',
+    states: { removed: '目标已移除', address_required: '缺少公网地址', syncing: '等待两端同步', checking: '正在探测', available: '目标可用', unavailable: '目标不可用', stale: '探测结果已过期', upgrade_required: '等待节点升级', partial: '部分协议不通', policy_pending: '出口策略待生效' },
+    testHint: '此测试从主控发起。TCP 使用 HTTPS 查询出口 IP，支持 UDP 的协议另做 UDP 往返测试。',
     forwarded: '作为出口转发的总流量',
     forwardedHint: '累计统计出口与目标之间的上传和下载，包含链路探测。',
   },
@@ -581,3 +584,8 @@ export const subscriptionText = /* subscription-text:start */ {
   "realityName": "Reality · %d",
   "hysteria2Name": "Hysteria2 · %d"
 } /* subscription-text:end */ as const
+
+export function networkLabel({ tcp, udp }: ExitCapabilities) {
+  const states = zhCN.exitServers.networkStates
+  return `TCP ${states[tcp]} · UDP ${states[udp]}`
+}

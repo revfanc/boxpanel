@@ -43,7 +43,7 @@ func (r *ExitReport) Valid(protocol int) bool {
 	seen := map[exitlink.Target]bool{}
 	for i := range r.Probes {
 		p := &r.Probes[i]
-		if seen[p.Target] || !validExitProbe(p) {
+		if seen[p.Target] || !validExitProbe(p) || protocol < UDPProbeProtocol && p.UDP.CheckedAt != 0 {
 			return false
 		}
 		seen[p.Target] = true
@@ -57,7 +57,7 @@ func validExitProbe(p *exitlink.Probe) bool {
 			return false
 		}
 	}
-	return p == nil || p.Target.Remote() && p.Version > 0 && p.CheckedAt > 0 && p.Available != nil &&
+	return p == nil || p.Target.Remote() && p.Version > 0 && p.UDP.Valid(p.CheckedAt) && p.CheckedAt > 0 && p.Available != nil &&
 		(p.Failures == 2 && !*p.Available || p.Failures >= 0 && p.Failures < 2 && *p.Available)
 }
 
@@ -169,6 +169,9 @@ func (n *Node) exitReport(ctx context.Context) *ExitReport {
 	}
 	for _, out := range cfg.Targets {
 		if p, err := db.ReadProbe(ctx, n.Reader, out.Target); err == nil && p.Revision() == out.Revision && p.Available != nil {
+			if n.masterProtocol < UDPProbeProtocol || p.UDP.CheckedAt == 0 {
+				p.UDP = exitlink.UDPSample{}
+			}
 			report.Probes = append(report.Probes, p)
 		}
 	}

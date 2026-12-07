@@ -17,6 +17,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/rules"
 	"github.com/revfanc/boxpanel/internal/share"
 	"github.com/revfanc/boxpanel/web"
@@ -164,6 +165,10 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 		return d, fmt.Errorf("count subscription servers: %w", err)
 	}
 	// Only servers the user may use; see db.UserServerAccess.
+	restrictions, err := subscriptionRestrictions(ctx, tx, u.ID, s.now())
+	if err != nil {
+		return d, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT i.id,i.remark,i.protocol,i.port,i.options,s.public_host,s.name,s.is_local,s.id,i.agent_cert_id
 		FROM inbounds i JOIN servers s ON s.id=i.server_id JOIN users u ON u.id=?
 		WHERE i.enabled=1 AND s.status<>'removed' AND (s.is_local=1 OR i.agent_keys_ready=1)
@@ -188,6 +193,11 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 			rows.Close()
 			return d, fmt.Errorf("read subscription inbound %d: repair its server hostname or IP", n.ID)
 		}
+		restriction := restrictions[n.ID]
+		if restriction.tcp && restriction.udp {
+			continue
+		}
+		n.TCPOnly, n.UDPOnly = restriction.udp, restriction.tcp
 		n.UUID = u.UUID
 		n.Password = u.Password
 		switch protocol {
@@ -285,6 +295,53 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 	d.Nodes, d.nodeGroups = kept, groups
 	d.Nodes = uniqueNames(d.Nodes, d.nodeGroups)
 	return d, nil
+}
+
+type blockedNetworks struct{ tcp, udp bool }
+
+// Withdraw a network only when every possible routing decision blocks it.
+// Direct exceptions, direct fallback and unknown samples keep it eligible.
+func subscriptionRestrictions(ctx context.Context, tx *sql.Tx, user int64, now time.Time) (map[int64]blockedNetworks, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT i.id,coalesce(json_extract(p.proxy,'$.type'),''), l.udp_sample,
+        l.available,coalesce(l.checked_at,0),coalesce(l.policy_down,0),coalesce(l.tcp_down_since,0),
+	    (NOT s.is_local AND s.protocol < ?), (coalesce(l.unavailable,'')<>'' AND (s.is_local OR s.applied_generation=s.desired_generation))
+	  FROM inbound_exit_targets t JOIN inbounds i ON i.id=t.inbound_id
+	  JOIN servers s ON s.id=i.server_id JOIN users u ON u.id=?
+	  LEFT JOIN proxies p ON t.target='p:'||p.id
+	  LEFT JOIN exit_links l ON l.entry_id=t.server_id AND l.target=t.target
+	  WHERE i.enabled AND s.status<>'removed' AND (s.is_local OR i.agent_keys_ready)
+	    AND (u.all_servers OR EXISTS(SELECT 1 FROM user_servers a WHERE a.user_id=u.id AND a.server_id=s.id))
+	    AND coalesce(json_extract(i.route_policy,'$.failure'),'block')='block'`, exitlink.UDPProbeProtocol, user)
+	if err != nil {
+		return nil, fmt.Errorf("read subscription exit capabilities: %w", err)
+	}
+	defer rows.Close()
+	blocked := map[int64]blockedNetworks{}
+	for rows.Next() {
+		var id int64
+		var kind string
+		var raw sql.NullString
+		var probe exitlink.Probe
+		var tcpDownSince int64
+		var legacy, withdrawn bool
+		if err := rows.Scan(&id, &kind, &raw, &probe.Available, &probe.CheckedAt, &probe.PolicyDown, &tcpDownSince, &legacy, &withdrawn); err != nil {
+			return nil, err
+		}
+		udp, err := db.DecodeUDPSample(raw)
+		if err != nil {
+			return nil, err
+		}
+		probe.UDP = udp
+		tcpBlocked := withdrawn || probe.SubscriptionBlocksTCP(tcpDownSince, now)
+		// Protocol 8 applied its TCP failure decision to all traffic.
+		udpBlocked := withdrawn || legacy && tcpBlocked || probe.SubscriptionBlocksUDP(kind, now)
+		prior, seen := blocked[id]
+		blocked[id] = blockedNetworks{
+			tcp: (!seen || prior.tcp) && tcpBlocked,
+			udp: (!seen || prior.udp) && udpBlocked,
+		}
+	}
+	return blocked, rows.Err()
 }
 
 // Resolve collisions in display order and keep names safe in rule strings.

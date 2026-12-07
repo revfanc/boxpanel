@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/revfanc/boxpanel/internal/exitlink"
 )
@@ -139,12 +140,12 @@ func RecordExitProbe(ctx context.Context, tx *sql.Tx, entryID int64, probe exitl
 	if probe.Available == nil {
 		return nil
 	}
-	var checkedAt, incident int64
+	var checkedAt, incident, tcpDownSince int64
 	var available *bool
 	var targetIP string
-	err := tx.QueryRowContext(ctx, `SELECT l.checked_at,l.available,l.incident_at,coalesce(s.exit_address,json_extract(p.proxy,'$.host')) FROM exit_links l LEFT JOIN proxies p ON p.id=l.proxy_id
+	err := tx.QueryRowContext(ctx, `SELECT l.checked_at,l.available,l.incident_at,l.tcp_down_since,coalesce(s.exit_address,json_extract(p.proxy,'$.host')) FROM exit_links l LEFT JOIN proxies p ON p.id=l.proxy_id
 		LEFT JOIN servers s ON s.id=l.exit_id WHERE l.entry_id=? AND l.target=? AND l.revision=? AND l.unavailable=''`, entryID, probe.Target, probe.Version).
-		Scan(&checkedAt, &available, &incident, &targetIP)
+		Scan(&checkedAt, &available, &incident, &tcpDownSince, &targetIP)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -167,8 +168,21 @@ func RecordExitProbe(ctx context.Context, tx *sql.Tx, entryID int64, probe exitl
 			incident = 0
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE exit_links SET checked_at=?,available=?,policy_down=?,incident_at=?,exit_ip=coalesce(nullif(?,''),exit_ip) WHERE entry_id=? AND target=?`,
-		probe.CheckedAt, *probe.Available, probe.PolicyDown, incident, probe.ExitIP, entryID, probe.Target); err != nil {
+	if *probe.Available {
+		tcpDownSince = 0
+	} else if tcpDownSince == 0 || probe.CheckedAt-checkedAt > int64(exitlink.ProbeExpires/time.Second) {
+		tcpDownSince = probe.CheckedAt
+	}
+	var udp any
+	if probe.UDP.CheckedAt > 0 {
+		raw, err := json.Marshal(probe.UDP)
+		if err != nil {
+			return err
+		}
+		udp = string(raw)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE exit_links SET tcp_down_since=?,udp_sample=?,checked_at=?,available=?,policy_down=?,incident_at=?,exit_ip=coalesce(nullif(?,''),exit_ip) WHERE entry_id=? AND target=?`,
+		tcpDownSince, udp, probe.CheckedAt, *probe.Available, probe.PolicyDown, incident, probe.ExitIP, entryID, probe.Target); err != nil {
 		return fmt.Errorf("record exit link probe: %w", err)
 	}
 	return nil
@@ -195,4 +209,14 @@ func SaveProbe(ctx context.Context, tx *sql.Tx, p exitlink.Probe) error {
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO target_probes(target,sample) VALUES(?,?) ON CONFLICT(target) DO UPDATE SET sample=excluded.sample", p.Target, string(raw))
 	return err
+}
+
+func DecodeUDPSample(raw sql.NullString) (exitlink.UDPSample, error) {
+	var sample exitlink.UDPSample
+	if raw.Valid {
+		if err := json.Unmarshal([]byte(raw.String), &sample); err != nil {
+			return sample, fmt.Errorf("decode exit UDP probe: %w", err)
+		}
+	}
+	return sample, nil
 }

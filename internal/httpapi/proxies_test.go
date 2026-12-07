@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/netip"
 	"strings"
 	"testing"
 
@@ -69,6 +68,19 @@ func TestProxyLifecycle(t *testing.T) {
 	var reset int64
 	if err := f.conn.QueryRow("SELECT count(*) FROM exit_links WHERE proxy_id=1 AND revision=? AND checked_at=0 AND available IS NULL AND policy_down=0", before+1).Scan(&reset); err != nil || reset != 2 {
 		t.Fatal("obsolete probe retained", err)
+	}
+	if _, err := f.conn.Exec(`UPDATE exit_links SET checked_at=unixepoch(),available=1,udp_sample=json_object(
+	   'checked_at',unixepoch(),'failures',2,'available',json('false'),'policy_down',json('true'),'down_since',unixepoch()-90) WHERE entry_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	var sampled exitservice.ProxyView
+	if err := json.Unmarshal(f.call(t, "GET", "proxies/1", "", 200).Body.Bytes(), &sampled); err != nil ||
+		sampled.Unhealthy != 1 || len(sampled.Paths) != 2 || sampled.Paths[0].TCP != exitlink.Available ||
+		sampled.Paths[0].UDP != exitlink.Unavailable || sampled.Paths[1].UDP != exitlink.Unknown {
+		t.Fatal("expected a partial outage isolated to the reporting entry", sampled, err)
+	}
+	if got := f.call(t, "GET", "exit-targets?server_id=1", "", 200).Body.String(); !strings.Contains(got, `"status":"partial"`) {
+		t.Fatal("missing partial status", got)
 	}
 	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":"office"}}`, 400)
 	f.call(t, "PUT", "inbounds/1", `{"route_policy":{"default":""}}`, 400)
@@ -221,15 +233,15 @@ func TestDraftProxyTestOnPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var probes []exitlink.ProxyEndpoint
-	f.h = New(service, Options{DB: f.conn, Applier: f.apply, ProbeProxy: func(_ context.Context, p exitlink.ProxyEndpoint) (netip.Addr, error) {
+	f.h = New(service, Options{DB: f.conn, Applier: f.apply, ProbeProxy: func(_ context.Context, p exitlink.ProxyEndpoint) (agent.ProxyTest, error) {
 		probes = append(probes, p)
 		if p.Password != "fixture-secret" {
-			return netip.Addr{}, errors.New("fixture connection failed")
+			return agent.ProxyTest{}, errors.New("fixture connection failed")
 		}
-		return netip.MustParseAddr("9.9.9.9"), nil
+		return agent.ProxyTest{IP: "9.9.9.9", Capabilities: exitlink.Capabilities{TCP: exitlink.Available, UDP: exitlink.Unsupported}}, nil
 	}})
 	const draft = `{"name":"test","proxy":{"type":"https","host":"proxy.example","port":443,"username":"user","password":"fixture-secret"}}`
-	if got := f.call(t, "POST", "proxies/test", draft, 200).Body.String(); !strings.Contains(got, "9.9.9.9") {
+	if got := f.call(t, "POST", "proxies/test", draft, 200).Body.String(); !strings.Contains(got, "9.9.9.9") || !strings.Contains(got, `"udp":"unsupported"`) || !strings.Contains(got, `"tcp":"available"`) {
 		t.Fatal(got)
 	}
 	for _, table := range []string{"proxies", "exit_links"} {

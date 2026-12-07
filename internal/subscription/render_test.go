@@ -44,15 +44,25 @@ func fixture(t *testing.T) Snapshot {
 
 func TestGolden(t *testing.T) {
 	for _, preset := range []string{"bypass_cn", "gfw_only", "global"} {
-		for _, variant := range []string{"default", "options", "empty", "single", "names", "auto_group"} {
+		for _, variant := range []string{"default", "options", "empty", "single", "names", "auto_group", "tcp_only"} {
 			for _, format := range []Format{Singbox, Clash, Base64} {
 				if variant == "auto_group" && (preset != "global" || format == Base64) {
+					continue
+				}
+				if variant == "tcp_only" && (preset != "bypass_cn" || format == Base64) {
 					continue
 				}
 				name := string(format) + "_" + preset + "_" + variant
 				t.Run(name, func(t *testing.T) {
 					s := fixture(t)
 					s.Rules.Preset = preset
+					if variant == "tcp_only" {
+						s.Nodes[0].TCPOnly, s.Nodes[1].TCPOnly = true, true
+						extra := s.Nodes[0]
+						extra.ID, extra.Name, extra.TCPOnly, extra.UDPOnly = 99, "UDP only", false, true
+						s.Nodes = append(s.Nodes, extra)
+						s.Rules.CustomProxy = []string{"proxy.example"}
+					}
 					// Cover the new installation default and subscriptions with a saved opt-out.
 					s.Rules.DNS.FakeIP = variant == "default" || variant == "options"
 					if variant == "options" {

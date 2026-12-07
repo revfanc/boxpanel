@@ -10,6 +10,7 @@ import (
 
 type inboundRoute struct {
 	match    routeRule
+	network  string
 	outbound *exitlink.Instance // nil blocks a missing or unavailable target
 }
 
@@ -54,21 +55,30 @@ func compileInboundRoutes(cfg *config, s Snapshot, inbounds []Inbound) ([]inboun
 					return nil, err
 				}
 			}
-			target, out := outcome(s, step.Target, policy.Failure)
-			direct := out == nil && target != ""
-			if direct {
-				if conditional {
-					match.Invert = true
-					directMatches = append(directMatches, match)
+			for _, path := range decisions(s, step.Target, policy.Failure) {
+				if path.out == nil && path.target != "" {
+					var exclude routeRule
+					switch {
+					case conditional && path.network != "":
+						exclude = routeRule{Type: "logical", Mode: "and", Rules: []routeRule{match, {Network: []string{path.network}}}}
+					case conditional:
+						exclude = match
+					case path.network != "":
+						exclude = routeRule{Network: []string{path.network}}
+					default:
+						continue
+					}
+					exclude.Invert = true
+					directMatches = append(directMatches, exclude)
+					continue
 				}
-				continue
+				parts := []routeRule{{Inbound: []string{in.Tag}}}
+				if conditional {
+					parts = append(parts, match)
+				}
+				parts = append(parts, directMatches...)
+				routes = append(routes, inboundRoute{routeRule{Type: "logical", Mode: "and", Rules: parts}, path.network, path.out})
 			}
-			parts := []routeRule{{Inbound: []string{in.Tag}}}
-			if conditional {
-				parts = append(parts, match)
-			}
-			parts = append(parts, directMatches...)
-			routes = append(routes, inboundRoute{routeRule{Type: "logical", Mode: "and", Rules: parts}, out})
 		}
 	}
 	return routes, nil
@@ -113,17 +123,11 @@ func addInboundUserRoutes(cfg *config, routes []inboundRoute, user User, mark ui
 	for _, route := range routes {
 		match := route.match
 		match.Rules = append(slices.Clone(match.Rules), routeRule{AuthUser: []string{user.Name}})
+		if route.network != "" {
+			match.Rules = append(match.Rules, routeRule{Network: []string{route.network}})
+		}
 		if out := route.outbound; out != nil {
 			tag := "bp-route-" + string(out.Target) + "-u" + strconv.FormatInt(user.ID, 10)
-			if !out.ForwardsUDP() {
-				// HTTP(S) exits only tunnel TCP; rejecting UDP for the same
-				// match avoids one kernel error per packet and lets clients
-				// fall back to TCP.
-				udp := match
-				udp.Rules = append(slices.Clone(match.Rules), routeRule{Network: []string{"udp"}})
-				udp.Action, udp.Outbound = "reject", ""
-				cfg.Route.Rules = append(cfg.Route.Rules, udp)
-			}
 			if !emitted[out.Target] {
 				cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))
 				emitted[out.Target] = true

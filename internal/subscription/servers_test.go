@@ -8,7 +8,72 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/revfanc/boxpanel/internal/exitlink"
 )
+
+func TestVLESSSubscriptionExitUDP(t *testing.T) {
+	_, store := publicFixture(t)
+	for _, statement := range []string{
+		`INSERT INTO proxies(id,name,proxy) VALUES (1,'http','{"type":"http"}'),(2,'https','{"type":"https"}'),(3,'socks','{"type":"socks5"}')`,
+		`INSERT INTO servers(id,name,public_host,status) VALUES(2,'Edge','edge.example','online')`,
+		`INSERT INTO inbounds(id,server_id,tag,protocol,port,options,created_at,updated_at,agent_keys_ready)
+			SELECT 2,2,tag,protocol,port,json_remove(options,'$.private_key'),0,0,1 FROM inbounds WHERE id=1`,
+	} {
+		if _, err := store.DB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		policy  string
+		tcpOnly bool
+	}{
+		{"http", `{"default":"p:1","failure":"block","rules":[]}`, true},
+		{"https", `{"default":"p:2","failure":"block","rules":[]}`, true},
+		{"socks", `{"default":"p:3","failure":"block","rules":[]}`, false},
+		{"server", `{"default":"s:1","failure":"block","rules":[]}`, false},
+		{"fallback", `{"default":"p:1","failure":"direct","rules":[]}`, false},
+		{"split", `{"default":"direct","failure":"block","rules":[{"target":"p:1","match":{"presets":["ai"]}}]}`, false},
+		{"direct exception", `{"default":"p:1","failure":"block","rules":[{"target":"direct","match":{"domains":["direct.example"]}}]}`, false},
+		{"direct", `{"default":"direct","failure":"block","rules":[]}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := store.DB.Exec("UPDATE inbounds SET route_policy=? WHERE id=2", test.policy); err != nil {
+				t.Fatal(err)
+			}
+			d, err := store.Load(t.Context(), 1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(d.Nodes) != 2 || d.Nodes[0].TCPOnly || d.Nodes[1].TCPOnly != test.tcpOnly {
+				t.Fatalf("wrong UDP capabilities for local or remote inbound (remote TCP-only want %t)", test.tcpOnly)
+			}
+		})
+	}
+	_, err := store.DB.Exec(`UPDATE servers SET protocol=8 WHERE id=2;
+		UPDATE inbounds SET route_policy='{"default":"p:3","failure":"block","rules":[]}' WHERE id=2;
+		INSERT INTO exit_links(entry_id,proxy_id,available,policy_down,checked_at,tcp_down_since) VALUES(2,3,0,1,?,?)`,
+		store.now().Unix(), store.now().Add(-exitlink.SubscriptionHold).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := store.Load(t.Context(), 1, nil)
+	if err != nil || len(data.Nodes) != 1 || data.Nodes[0].ID != 1 {
+		t.Fatal("legacy whole-path block advertised the remote node", err)
+	}
+
+	if _, err := store.DB.Exec(`UPDATE servers SET protocol=9,applied_generation=desired_generation WHERE id=2;
+		UPDATE exit_links SET unavailable='address_required',available=NULL,checked_at=0,policy_down=0 WHERE entry_id=2`); err != nil {
+		t.Fatal(err)
+	}
+	data, err = store.Load(t.Context(), 1, nil)
+	if err != nil || len(data.Nodes) != 1 {
+		t.Fatal("a withdrawn target advertised an unreachable node", err)
+	}
+
+}
 
 func TestMultiServerSubscription(t *testing.T) {
 	_, store := publicFixture(t)
@@ -248,4 +313,78 @@ func TestUnavailableLocalCertificateIsIsolated(t *testing.T) {
 	if _, err := s.Load(t.Context(), 1, nil); err != ErrUnavailable {
 		t.Fatal("missing unavailable response", err)
 	}
+}
+
+func TestSubscriptionsFollowAppliedEntryCapabilities(t *testing.T) {
+	_, store := publicFixture(t)
+	ctx := t.Context()
+	now := store.now()
+	execSQL := func(query string, args ...any) {
+		t.Helper()
+		if _, err := store.DB.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execSQL(`INSERT INTO proxies(id,name,proxy) VALUES(3,'sample','{"type":"socks5"}');
+		UPDATE inbounds SET route_policy='{"default":"p:3","failure":"block","rules":[]}' WHERE id=1;
+		INSERT INTO exit_links(entry_id,proxy_id) VALUES(1,3)`)
+	check := func(want string) {
+		t.Helper()
+		data, err := store.Load(ctx, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := "none"
+		if len(data.Nodes) == 1 {
+			switch n := data.Nodes[0]; {
+			case n.TCPOnly:
+				got = "tcp"
+			case n.UDPOnly:
+				got = "udp"
+			default:
+				got = "both"
+			}
+		}
+		if got != want {
+			t.Fatalf("advertised %s, want %s", got, want)
+		}
+	}
+	start := now.Add(-exitlink.SubscriptionHold)
+	u := exitlink.UDPSample{}
+	setSample := func(at time.Time, ok bool, applied bool) {
+		t.Helper()
+		u = u.Observe(at, ok)
+		u.PolicyDown = applied
+		raw, err := json.Marshal(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execSQL("UPDATE exit_links SET udp_sample=? WHERE proxy_id=3", string(raw))
+	}
+	check("both")
+	for at := start; !at.After(now); at = at.Add(time.Minute) {
+		setSample(at, false, true)
+	}
+	check("tcp")
+	execSQL("UPDATE exit_links SET available=0,policy_down=1,checked_at=?,tcp_down_since=?", now.Unix(), start.Unix())
+	check("none")
+	setSample(now, true, false)
+	check("udp")
+	execSQL(`UPDATE inbounds SET route_policy='{"default":"p:3","failure":"direct","rules":[]}'`)
+	check("both")
+	execSQL(`UPDATE inbounds SET route_policy='{"default":"p:3","failure":"block","rules":[{"target":"direct","match":{"domains":["exception.example"]}}]}'`)
+	check("both")
+	execSQL(`UPDATE inbounds SET route_policy='{"default":"p:3","failure":"block","rules":[]}'`)
+	store.Now = func() time.Time { return now.Add(exitlink.UDPProbeExpires + time.Second) }
+	check("both")
+	store.Now = func() time.Time { return now }
+	u = exitlink.UDPSample{}
+	setSample(start, false, true)
+	for at := start.Add(time.Minute); !at.After(now); at = at.Add(time.Minute) {
+		setSample(at, false, true)
+	}
+	execSQL("UPDATE exit_links SET available=1,policy_down=0,tcp_down_since=0")
+	check("tcp")
+	execSQL("UPDATE exit_links SET revision=revision+1 WHERE proxy_id=3")
+	check("both")
 }

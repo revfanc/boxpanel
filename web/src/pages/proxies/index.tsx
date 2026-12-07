@@ -6,14 +6,18 @@ import { ErrorNotice, Loading } from '@/components/Feedback'
 import { Confirm, Field } from '@/components/ResourceUI'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import { zhCN as t } from '@/i18n/zh-CN'
+import { networkLabel, zhCN as t } from '@/i18n/zh-CN'
 import { api } from '@/lib/api'
 import { proxiesQuery } from '@/lib/resources'
 import { useOperation } from '@/hooks/use-operation'
-import type { SavedProxy, ProxyProtocol } from '@/types/api'
+import type { SavedProxy, ProxyProtocol, ProxyTestResult } from '@/types/api'
 
 const ex = t.exitServers
 const kinds = ['socks5', 'http', 'https'] as const
+
+function TestResult({ result }: { result: ProxyTestResult }) {
+  return <output>{result.ip && <span>{ex.proxyIP(result.ip)}</span>} {result.tcp && networkLabel(result)}</output>
+}
 
 interface EditorProps {
   saved?: SavedProxy
@@ -32,7 +36,7 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
   const [port, setPort] = useState(String(proxy?.port ?? 1080))
   const [username, setUsername] = useState(proxy?.username ?? '')
   const [password, setPassword] = useState('')
-  const [tested, setTested] = useState<{ key: string; ip: string }>()
+  const [tested, setTested] = useState<{ key: string; result: ProxyTestResult }>()
   const savedPassword = proxy?.has_password && proxy.type === kind &&
     proxy.host === host.trim() && proxy.username === username && proxy.port === Number(port)
   const body = {
@@ -46,9 +50,9 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
   const key = JSON.stringify(body)
   function test() {
     setTested(undefined)
-    void op.run(() => api<{ ip: string }>('/proxies/test', {
+    void op.run(() => api<ProxyTestResult>('/proxies/test', {
       method: 'POST', body: { ...body, id: saved?.id },
-    }), result => setTested({ key, ip: result.ip }))
+    }), result => setTested({ key, result }))
   }
   function save() {
     void op.run(() => api<{ id: number }>(saved ? `/proxies/${saved.id}` : '/proxies', {
@@ -76,7 +80,7 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
           <p className="text-sm text-muted-foreground">{ex.testHint}</p>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="button" variant="outline" disabled={!available} onClick={test}>{ex.proxyTest}</Button>
-            {tested?.key === key && <output>{ex.proxyIP(tested.ip)}</output>}
+            {tested?.key === key && <TestResult result={tested.result} />}
           </div>
           {op.error != null && <ErrorNotice error={op.error} />}
           <div className="flex gap-2">
@@ -91,13 +95,13 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
 
 function ProxyRow({ item, edit, remove }: { item: SavedProxy; edit: () => void; remove: () => void }) {
   const op = useOperation()
-  const [ip, setIP] = useState('')
+  const [tested, setTested] = useState<ProxyTestResult>()
   const { type, host, port, username, has_password } = item.proxy
   function test() {
-    setIP('')
-    void op.run(() => api<{ ip: string }>('/proxies/test', { method: 'POST', body: {
+    setTested(undefined)
+    void op.run(() => api<ProxyTestResult>('/proxies/test', { method: 'POST', body: {
       id: item.id, proxy: { type, host, port, username, use_saved_password: has_password },
-    } }), result => setIP(result.ip))
+    } }), setTested)
   }
   return <tr className="align-top [&>td]:px-4 [&>td]:py-3">
     <th scope="row" className="px-4 py-3 font-medium">{item.name}</th>
@@ -105,14 +109,14 @@ function ProxyRow({ item, edit, remove }: { item: SavedProxy; edit: () => void; 
     <td>{host.includes(':') ? '[' + host + ']' : host}:{port}</td>
     <td>{has_password ? ex.withAuth : ex.withoutAuth}</td>
     <td>{item.inbound_count}</td>
-    <td>{ex.proxyHealth(item.inbound_count, item.unhealthy, item.pending)}</td>
+    <td>{ex.proxyHealth(item.inbound_count, item.unhealthy, item.pending)}{item.paths?.map(path => <div key={path.entry_id}>{path.entry} · {networkLabel(path)}</div>)}</td>
     <td>
       <div className="flex gap-2">
         <Button size="sm" variant="outline" disabled={op.pending} onClick={test}>{ex.proxyTest}</Button>
-        <Button size="sm" variant="outline" disabled={op.pending} onClick={() => { setIP(''); op.reset(); edit() }}>{t.common.edit}</Button>
+        <Button size="sm" variant="outline" disabled={op.pending} onClick={() => { setTested(undefined); op.reset(); edit() }}>{t.common.edit}</Button>
         <Button size="sm" variant="ghost" className="text-destructive" onClick={remove}>{t.common.delete}</Button>
       </div>
-      {ip && <output>{ex.proxyIP(ip)}</output>}
+      {tested && <TestResult result={tested} />}
       {op.error != null && <ErrorNotice error={op.error} />}
     </td>
   </tr>
