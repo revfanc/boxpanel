@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,42 +54,19 @@ func (i Installer) Install(ctx context.Context, destination, version string) err
 	if err != nil {
 		return err
 	}
-	if i.OS == "" {
-		i.OS = runtime.GOOS
-	}
-	if i.Arch == "" {
-		i.Arch = runtime.GOARCH
-	}
-	if i.Runner == nil {
-		i.Runner = host.Native{}
-	}
-	if i.Now == nil {
-		i.Now = time.Now
-	}
-	if i.Client == nil {
-		i.Client = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || req.URL.Scheme != "https" {
-				return fmt.Errorf("unsafe download redirect")
-			}
-			return nil
-		}}
-	}
+	i = i.defaults()
 	name, err := ArchiveName(version, i.OS, i.Arch)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	data, err := i.get(ctx, releaseAPI+"v"+version, 2<<20)
+	rel, err := i.release(ctx, version)
 	if err != nil {
-		return fmt.Errorf("read official sing-box release: %w", err)
+		return err
 	}
-	var rel release
-	if err := json.Unmarshal(data, &rel); err != nil {
-		return fmt.Errorf("decode sing-box release: %w", err)
-	}
-	if rel.Tag != "v"+version || rel.Draft || rel.Prerelease || rel.Published.IsZero() || !i.Now().After(rel.Published.Add(7*24*time.Hour)) {
-		return fmt.Errorf("sing-box release must be stable and published more than seven days ago")
+	if !rel.eligible(version, i.Now()) {
+		return errors.New("sing-box release must be stable and at least seven days old")
 	}
 	var archive *asset
 	var checksums []string
@@ -185,6 +162,30 @@ func (i Installer) Install(ctx context.Context, destination, version string) err
 	return nil
 }
 
+func (i Installer) defaults() Installer {
+	if i.OS == "" {
+		i.OS = runtime.GOOS
+	}
+	if i.Arch == "" {
+		i.Arch = runtime.GOARCH
+	}
+	if i.Runner == nil {
+		i.Runner = host.Native{}
+	}
+	if i.Now == nil {
+		i.Now = time.Now
+	}
+	if i.Client == nil {
+		i.Client = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || req.URL.Scheme != "https" {
+				return fmt.Errorf("unsafe download redirect")
+			}
+			return nil
+		}}
+	}
+	return i
+}
+
 func BinaryVersion(ctx context.Context, runner host.Runner, binary string) (string, error) {
 	output, err := runner.Run(ctx, binary, "version")
 	if err != nil {
@@ -227,6 +228,9 @@ func (i Installer) download(ctx context.Context, url string, dst io.Writer, limi
 		return fmt.Errorf("request official release: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errReleaseNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("official release returned HTTP %d; check connectivity or GitHub rate limits", resp.StatusCode)
 	}

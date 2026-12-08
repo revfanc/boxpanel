@@ -113,3 +113,27 @@ it('starts the master upgrade only after confirmation and reports the installed 
   await act(async () => { await client.invalidateQueries({ queryKey: ['system', 'upgrade'] }) })
   expect(await screen.findByText(t.servers.upgradeSucceeded(result.target))).toBeVisible()
 })
+
+it.each([server, edge])('confirms the recommended core on $name before queueing an upgrade', async (target) => {
+  const path = '/servers/' + target.id
+  const labels = t.servers.coreUpgrade
+  const job = { id: 'job', target: '1.14.6', state: 'queued' }
+  let queued = false
+  const fetch = mockAPI({
+    [path + '/status']: () => Response.json({ ...status, server_id: target.id, can_upgrade_core: true, core_upgrade: queued ? job : null }),
+    [path + '/core-upgrade']: () => Response.json({ version: job.target, newer: true }),
+    ['POST ' + path + '/core-upgrade']: (init) => {
+      expect(JSON.parse(String(init.body))).toEqual({ version: job.target })
+      queued = true
+      return Response.json(job, { status: 202 })
+    },
+  })
+  const { user } = mountPage(<ServerDetailPage />, path, '/servers/:id')
+  await user.click(await screen.findByRole('button', { name: labels.action }))
+  expect(await screen.findByLabelText(labels.target)).toHaveValue(job.target)
+  await user.click(screen.getByRole('button', { name: labels.install }))
+  expect(queued).toBe(false)
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t.common.confirm }))
+  expect(await screen.findByText(new RegExp(labels.states.queued))).toBeVisible()
+  expect(fetch.mock.calls.filter(([url, init]) => url.endsWith('/core-upgrade') && init?.method === 'POST')).toHaveLength(1)
+})

@@ -31,6 +31,8 @@ func (a *api) registerServerPanel(register func(string, string, http.HandlerFunc
 	register("GET", "/api/v1/servers/{id}/traffic", a.serverTraffic, true)
 	register("GET", "/api/v1/servers/{id}/alerts", a.serverAlertSettings, true)
 	register("PUT", "/api/v1/servers/{id}/alerts", a.alertSaveSettings, true)
+	register("GET", "/api/v1/servers/{id}/core-upgrade", a.serverCoreUpgrade, true)
+	register("POST", "/api/v1/servers/{id}/core-upgrade", a.serverCoreUpgrade, true)
 	register("POST", "/api/v1/servers/{id}/restart", a.serverRestart, true)
 	register("GET", "/api/v1/servers/{id}/logs", a.serverLogs, true)
 	register("PUT", "/api/v1/servers/{id}/logs/{viewer}", a.serverWatchLogs, true)
@@ -38,12 +40,15 @@ func (a *api) registerServerPanel(register func(string, string, http.HandlerFunc
 }
 
 type serverStatusView struct {
-	ServerID      int64               `json:"server_id"`
-	Metrics       *sysinfo.Metrics    `json:"metrics"`
-	MetricsAt     *int64              `json:"metrics_at"`
-	Core          *sysinfo.Singbox    `json:"singbox"`
-	SingboxActive *bool               `json:"singbox_active"`
-	Restart       *agent.RestartState `json:"restart"`
+	CoreUpgradeRequiresAgent bool                 `json:"core_upgrade_requires_agent,omitempty"`
+	CanUpgradeCore           bool                 `json:"can_upgrade_core,omitempty"`
+	CoreUpgrade              *singbox.CoreUpgrade `json:"core_upgrade,omitempty"`
+	ServerID                 int64                `json:"server_id"`
+	Metrics                  *sysinfo.Metrics     `json:"metrics"`
+	MetricsAt                *int64               `json:"metrics_at"`
+	Core                     *sysinfo.Singbox     `json:"singbox"`
+	SingboxActive            *bool                `json:"singbox_active"`
+	Restart                  *agent.RestartState  `json:"restart"`
 }
 
 func (a *api) serverStatus(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +62,16 @@ func (a *api) serverStatus(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
+	conn, err := a.readDB()
+	if err == nil {
+		result.CoreUpgrade, err = singbox.CurrentCoreUpgrade(r.Context(), conn, server.ID)
+	}
+	if err != nil {
+		a.resourceError(w, err)
+		return
+	}
+	result.CanUpgradeCore = a.canUpgradeCore(server, result)
+	result.CoreUpgradeRequiresAgent = a.opts.CoreRelease != nil && !server.IsLocal && server.Protocol < agent.CoreUpgradeProtocol
 	writeJSON(w, 200, result)
 }
 

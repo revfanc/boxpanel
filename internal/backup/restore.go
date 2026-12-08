@@ -132,6 +132,11 @@ func stage(ctx context.Context, parent string, load func(string) (Archive, error
 	if _, err = conn.ExecContext(ctx, "DELETE FROM agent_join_tokens"); err != nil {
 		return "", m, fmt.Errorf("revoke restored agent join tokens: %w", err)
 	}
+	// Kernel binaries and their rollback inodes belong to the original host.
+	// A restored snapshot must never replay an installation command.
+	if _, err = conn.ExecContext(ctx, "DELETE FROM core_upgrades"); err != nil {
+		return "", m, fmt.Errorf("clear restored kernel commands: %w", err)
+	}
 	if err = db.ClearMasterMigration(ctx, conn); err != nil {
 		return "", m, fmt.Errorf("clear restored migration state: %w", err)
 	}

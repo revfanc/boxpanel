@@ -17,6 +17,7 @@ import { queryKeys } from '@/lib/query'
 import { serverSchema } from '@/schemas/server'
 import type { RestartState, Server, ServerStatus } from '@/types/api'
 import { zhCN as t } from '@/i18n/zh-CN'
+import { CoreUpgrade } from './core-upgrade'
 import { MasterUpgrade } from './master-upgrade'
 import { installCommand } from './install-command'
 import { ServerBadges } from './status-badges'
@@ -100,6 +101,7 @@ function ServerKernel({ server, status }: { server: Server; status: ServerStatus
     </div>
     {core && core.running && <p className="text-sm text-muted-foreground">{t.dashboard.kernelUptime} · {duration(core.uptime)}</p>}
     {status.metrics?.supported && <p className="text-sm text-muted-foreground">{t.dashboard.uptime} · {duration(status.metrics.uptime)}</p>}
+    <CoreUpgrade key={server.id} status={status} />
     {canRestart && <Confirm open={confirm} onOpenChange={(open) => { operation.reset(); setConfirm(open) }}
       title={t.servers.restart} description={t.servers.restartHint} pending={operation.pending} error={operation.error}
       trigger={<Button variant="outline" disabled={restart?.status === 'pending'}>{t.servers.restart}</Button>}

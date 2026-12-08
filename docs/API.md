@@ -295,7 +295,7 @@ T9.3：远端行返回 `auto_upgrade`（布尔，默认 false），本机不返�
 | POST | `/interface-samples` | `{samples:[{sampled_at,interface,rx,tx}]}`，204 |
 | POST | `/logs` | `{id,batch_id,snapshot,lines}`，204 确认该批日志 |
 
-当前协议为 12。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
+当前协议为 13。协议 13 支持通过节点心跳传送内核升级任务和执行结果。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
 其签名认证通过的期望状态、流量、网卡样本及公开密钥请求返回 `426 agent_upgrade_required`。心跳回复的
 `version` / `protocol` 属于主控，`interface` 是该节点的网卡偏好，空字符串表示自动检测。
 `interfaces` 是最多 32 个互不重复的非回环 Linux 网卡名称。省略时保留上次选择列表，空数组会清空列表。
@@ -837,3 +837,10 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
 服务器流量历史还支持 `metric=inbound|outbound` 和可选的 `dimension`。按实际出站查询时，`dimensions` 使用 `direct`、`s:<ID>`、`p:<ID>` 或带 `fallback/` 前缀的目标，`outbound_names` 将目标字符串映射为当前名称。节点按原 UTC 小时上报绝对值，主控按节点、小时、入站 ID、标签和目标分别取上下行最大值去重。
 
 订阅和用户链接会略过证书过期、指纹不符或缺少证书的 Hysteria2 入站，其余可用节点正常返回；全部失效时返回原有不可用错误。
+
+### 服务器 sing-box 内核升级（T7.6）
+
+- `GET /api/v1/servers/{id}/core-upgrade` 查询官方推荐稳定版，返回 `{version, newer}`。版本号按稳定语义版本降序比较，仅接受发布满 168 小时的正式版。查询无需在目标主机上下载内核。
+- `POST /api/v1/servers/{id}/core-upgrade` 接受 `{"version":"1.14.6"}` 或 `{}`（采用推荐版），成功返回 202 及任务对象。目标主机执行前再次核实官方发布时间、平台、SHA-256 摘要和二进制版本。同一服务器重复提交相同的待执行任务返回已有任务。低版本、相同版本、正在执行其他任务或节点协议不支持时返回 409。
+- `GET /api/v1/servers/{id}/status` 增加可选 `can_upgrade_core`、`core_upgrade_requires_agent` 和最近一次 `core_upgrade`。任务包含 `id,target,state`，以及可选的 `previous,error`。状态依次为 `queued/downloading/checking/switching`，结果为 `succeeded/failed/rolled_back/recovery_failed`。回报仅包含固定原因代码。
+- 远端通过协议 13 的签名心跳回报 `core_upgrade`，在正常心跳回复中领取任务。主控使用节点身份、任务 ID 和目标版本匹配回报。节点持久化命令，重复投递沿用同一任务。离线时保留排队状态，主控只读期间暂停下发。终态由 `core_upgrade_ack` 确认后停止重复上报。

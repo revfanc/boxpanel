@@ -123,7 +123,7 @@ shellcheck scripts/*.sh
 | `boxpanel set-host <IP\|域名>` | 修复节点/面板地址，打印新地址，并在 Linux/systemd 下尝试重启面板 |
 | `boxpanel reset-admin` | 重置管理员用户名与密码并打印 |
 | `boxpanel set port <N>` / `set path <p>` | 修改面板端口/路径并重启面板 |
-| `boxpanel singbox install [--version v]` | 安装 sing-box；未生成配置时可切换稳定版本，已有配置的升级留在 T7.6 |
+| `boxpanel singbox install [--version v]` | 安装 sing-box；未生成配置时可切换稳定版本，已有配置时使用服务器状态页升级 |
 | `boxpanel singbox status` | 版本、运行状态 |
 | `boxpanel apply` | 重新生成并生效 sing-box 配置 |
 | `boxpanel version` | |
@@ -370,7 +370,7 @@ WantedBy=multi-user.target
   单元写入/reload/DB 记录失败会明确报错；此时二进制可能已经安装，重试可补齐剩余步骤。
   DB 的 `singbox_version` 仅在这些步骤成功后更新，status 始终从二进制和 systemd 读取实际状态。
 - T2.1 不执行现有配置的升级验证与回滚；需要替换二进制时，运行中的服务或已有配置会使安装被拒绝。
-  因此 `--version` 的版本切换仅适用于尚未配置的实例；已有配置的升级流程属于 T7.6。
+  因此 `--version` 的版本切换仅适用于尚未配置的实例；已有配置时请在面板的服务器状态页升级。
   T6.1 增加卸载保留数据后的恢复例外：服务已停止且内核缺失时，可重新下载 DB 记录的相同版本；
   不改变配置，不允许此路径更换版本，之后仍须经 apply 校验/重启。
   不写入任何 sing-box JSON，不修改防火墙，不接入 `/singbox/*` 管理 API。
@@ -652,6 +652,14 @@ boxpanel set-master 'https://<新主控地址>:2053/<原面板路径>/'
 不支持迁移的旧节点可先升级至包含 T9.4 的版本，再执行 `set-master`。
 若旧主控已经失效，在新机使用最近的异机备份 `install.sh --restore`，IP 地址改变时运行 `boxpanel set-host <新IP>`，再对节点执行 `set-master`。
 恢复的数据截至备份时刻，已保存的各节点计数按现有协议补报。
+
+### 面板升级已安装的 sing-box（T7.6）
+
+主控和节点都可在各自的服务器状态页单独升级。被选中的 VPS 必须能访问 GitHub 官方发布资源。节点至少需要通信协议 13，旧节点先更新 boxpanel 并等待一次心跳。安装脚本和 CLI 默认安装版本仍由 `internal/singbox/version.go` 决定。
+
+执行主机将校验后的候选二进制暂存在当前内核所在文件系统。持配置锁运行 `candidate check -c <当前配置>`，通过后保存旧二进制、记录切换状态，再原子替换并重启 `boxpanel-singbox.service`。校验失败时旧进程继续服务。切换会断开现有连接；新进程启动失败或在启动观察期退出时，恢复旧二进制并重新检查服务。面板进程在切换中退出时，下次启动或执行 `boxpanel apply` 会优先恢复旧内核。内核目录需要容纳下载包、新二进制与恢复文件。
+
+若显示「自动恢复未完成」，在目标 VPS 查看 `journalctl -u boxpanel-singbox.service`、磁盘空间与内核目录权限，修复后执行 `boxpanel apply`。恢复成功前面板保留备份并阻止同机继续升级。请勿删除内核目录中的 `.boxpanel-core-*` 恢复文件。
 
 ## 11. T9.6 出口链路部署
 

@@ -46,6 +46,7 @@ type Node struct {
 	interfacePreference    *string
 	logs                   nodeLogs
 	reportPublicIP         bool
+	coreUpgradeAck         string
 	masterProtocol         int
 }
 
@@ -57,6 +58,19 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 		return err
 	}
 	beat.Protocol, beat.AppliedGeneration, beat.SyncError = ProtocolVersion, &applied, n.syncError
+	if n.masterProtocol >= CoreUpgradeProtocol {
+		id, err := db.LocalServerID(ctx, n.Reader)
+		if err != nil {
+			return err
+		}
+		beat.CoreUpgrade, err = singbox.CurrentCoreUpgrade(ctx, n.Reader, id)
+		if err != nil {
+			return err
+		}
+	}
+	if beat.CoreUpgrade != nil && !beat.CoreUpgrade.Active() && beat.CoreUpgrade.ID == n.coreUpgradeAck {
+		beat.CoreUpgrade = nil
+	}
 	if n.masterProtocol >= ExitTargetProtocol {
 		beat.Exit = n.exitReport(ctx)
 	}
@@ -80,6 +94,15 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 	n.syncLogs(ctx, reply)
 	if reply.ReadOnly {
 		return nil
+	}
+	if beat.CoreUpgrade != nil && reply.CoreUpgradeAck == beat.CoreUpgrade.ID {
+		n.coreUpgradeAck = reply.CoreUpgradeAck
+	}
+	if job := reply.CoreUpgrade; reply.Protocol >= CoreUpgradeProtocol && job != nil {
+		n.coreUpgradeAck = ""
+		if err := n.acceptCoreUpgrade(ctx, *job); err != nil {
+			return err
+		}
 	}
 	if reply.Protocol >= RealityProbeProtocol {
 		n.probeReality(ctx, reply.RealityRequest)
@@ -290,4 +313,26 @@ func (n *Node) verifyIdentity(ctx context.Context, q db.SettingsDB) error {
 		return fmt.Errorf("node identity changed during synchronization")
 	}
 	return nil
+}
+
+func (n *Node) acceptCoreUpgrade(ctx context.Context, cmd singbox.CoreUpgrade) error {
+	if !cmd.Valid() || cmd.State != "queued" || cmd.Previous != "" {
+		return errors.New("invalid core upgrade command")
+	}
+	tx, err := n.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = n.verifyIdentity(ctx, tx); err != nil {
+		return err
+	}
+	id, err := db.LocalServerID(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err = singbox.QueueCoreUpgrade(ctx, tx, id, cmd.Target, cmd.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

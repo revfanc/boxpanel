@@ -179,7 +179,14 @@ func LeaveNode(ctx context.Context, paths Paths) error {
 	if role != db.RoleAgent {
 		return fmt.Errorf("当前实例是主控，请在面板移除相应服务器")
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM inbounds; DELETE FROM users; DELETE FROM agent_retired_traffic; DELETE FROM agent_restart_commands;
+	var switching bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM core_upgrades WHERE state IN ('switching','recovery_failed'))").Scan(&switching); err != nil {
+		return fmt.Errorf("inspect pending core upgrade: %w", err)
+	}
+	if switching {
+		return errors.New("请先等待内核切换完成，如回滚失败请修复内核并运行 boxpanel apply，再解除节点关联。")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM core_upgrades; DELETE FROM inbounds; DELETE FROM users; DELETE FROM agent_retired_traffic; DELETE FROM agent_restart_commands;
 		UPDATE servers SET alert_preferences=json_set(alert_preferences,'$.interface','') WHERE is_local=1`); err != nil {
 		return fmt.Errorf("clear mirrored node configuration: %w", err)
 	}
