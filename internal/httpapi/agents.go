@@ -41,7 +41,7 @@ func (a *api) agentEndpoints() http.Handler {
 		agent.Prefix + "/join": http.MethodPost, agent.Prefix + "/heartbeat": http.MethodPost,
 		agent.Prefix + "/desired": http.MethodGet, agent.Prefix + "/inbound-keys": http.MethodPost,
 		agent.TrafficPath: http.MethodPost, agent.InterfaceSamplesPath: http.MethodPost,
-		agent.LogsPath: http.MethodPost,
+		agent.LogsPath: http.MethodPost, agent.RealityPath: http.MethodPost,
 	}
 	return middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method, ok := routes[r.URL.Path]
@@ -109,6 +109,8 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case agent.Prefix + "/heartbeat":
 		limit = agent.MaxHeartbeatBody
+	case agent.RealityPath:
+		limit = 32 << 10 // up to 35 results, including full-length DNS names
 	case agent.TrafficPath:
 		limit = agent.MaxTrafficBody
 	case agent.InterfaceSamplesPath:
@@ -163,6 +165,14 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	switch r.URL.Path {
+	case agent.RealityPath:
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		var report agent.RealityReport
+		if err != nil || media != "application/json" || strictObject(body, &report) != nil || !a.opts.Agents.AcceptReality(identity, report) {
+			writeError(w, 400, "invalid_argument", "节点的 Reality 检测结果无效", "请升级节点后重新检测。")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case agent.LogsPath:
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		var report agent.LogReport

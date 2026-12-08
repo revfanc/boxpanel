@@ -71,6 +71,8 @@ export interface CertificateStatus {
   warning: boolean
 }
 export interface RealityTarget {
+  ip?: string
+  locality?: 'prefix' | 'facility'
   server: string
   tls13: boolean
   h2: boolean
@@ -250,7 +252,7 @@ export type InboundInput = { route_policy?: InboundRoutePolicy } & Partial<Pick<
   | { protocol: 'hysteria2'; options?: Hysteria2Input }
 )
 export type InboundSuggestion =
-  | { protocol: 'vless_reality'; port: number; options: Omit<RealityOptions, 'public_key'>; hint?: string }
+  | { protocol: 'vless_reality'; port: number; options: Omit<RealityOptions, 'public_key'>; targets?: RealityTarget[]; hint?: string }
   | { protocol: 'hysteria2'; port: number; options: Hysteria2Options; hint?: string }
 
 export interface User {

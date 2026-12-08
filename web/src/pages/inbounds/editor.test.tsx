@@ -7,7 +7,7 @@ import { zhCN as t } from '@/i18n/zh-CN'
 it('falls back from unavailable Reality suggestions to manual entry, with optional failed probing', async () => {
   const suggestion = deferred<Response>()
   let fail = true
-  const fetch = mockAPI({ 'POST /inbounds/suggest': () => suggestion.promise, '/reality/recommend': () => Response.json({ targets: [] }), 'POST /reality/check': () => Response.json({ server: 'manual.example.com', ok: false, tls13: false, h2: false, latency_ms: 0 }), 'POST /inbounds': () => fail ? failure(409) : Response.json(inbound, { status: 201 }) })
+  const fetch = mockAPI({ 'POST /inbounds/suggest': () => suggestion.promise, '/reality/recommend?unused=1': () => Response.json({ targets: [] }), 'POST /reality/check': () => Response.json({ server: 'manual.example.com', ok: false, tls13: false, h2: false, latency_ms: 0 }), 'POST /inbounds': () => fail ? failure(409) : Response.json(inbound, { status: 201 }) })
   const { user, router } = mountPage(<NewInboundPage />, '/inbounds/new')
   expect(screen.queryByLabelText(t.inbounds.target)).not.toBeInTheDocument()
   await user.click(screen.getByRole('radio', { name: /VLESS/ }))
@@ -172,4 +172,45 @@ it('stores the proxy target and the matched traffic scope', async () => {
   await user.click(screen.getByRole('button', { name: t.common.save }))
   await waitFor(()=>expect(JSON.parse(String(fetch.mock.calls.find(([,init])=>init?.method==='PUT')?.[1]?.body)).route_policy)
     .toEqual({default:'direct',failure:'direct',rules:[{target:'p:31',match:{presets:['ai','streaming'],domains:['api.example.org'],domain_suffixes:[]}}]}))
+})
+
+it('recommends and verifies an SNI from the selected online VPS', async () => {
+  const target = { server: 'rack.example', locality: 'facility', tls13: true, h2: true, ok: true, latency_ms: 7 }
+  const fetch = mockAPI({
+    '/servers': () => Response.json([{ id: 2, name: 'Edge', is_local: false, status: 'online', protocol: 10 }]),
+    'POST /inbounds/suggest': () => Response.json({ protocol: 'vless_reality', port: 443, options: { server_name: '', short_ids: [] } }),
+    '/reality/recommend?server_id=2&facility=rack.example&unused=1': () => Response.json({ targets: [target] }),
+    'POST /reality/check': () => Response.json(target),
+  })
+  const { user } = mountPage(<NewInboundPage />, '/inbounds/new?target=2', '/inbounds/new')
+  await user.click(await screen.findByRole('radio', { name: /VLESS/ }))
+  await user.type(await screen.findByLabelText(t.inbounds.facilityNames), 'rack.example')
+  await user.click(screen.getByRole('button', { name: t.inbounds.recommend }))
+  await user.click(await screen.findByRole('button', { name: /rack.example.*7 ms/ }))
+  expect(screen.getByLabelText(t.inbounds.target)).toHaveValue('rack.example')
+  await user.click(screen.getByRole('button', { name: t.inbounds.check }))
+  expect(await screen.findByText(`${t.inbounds.checkOK} · 7 ms`)).toBeVisible()
+  const call = fetch.mock.calls.find(([url]) => url.endsWith('/reality/check'))
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({ server_id: 2, server: 'rack.example', port: 443 })
+})
+
+it('creates a remote Reality inbound from one prefilled recommendation', async () => {
+  const name = 'near.example'
+  const target = { server: name, locality: 'prefix', latency_ms: 8, tls13: true, h2: true, ok: true }
+  const fetch = mockAPI({
+    '/servers': () => Response.json([{ id: 2, name: 'Edge', is_local: false, status: 'online', protocol: 12 }]),
+    'POST /inbounds/suggest': () => Response.json({ protocol: 'vless_reality', port: 443, options: { server_name: name, handshake_server: name, handshake_port: 443, fingerprint: 'chrome' }, targets: [target] }),
+    'POST /inbounds': () => Response.json(inbound, { status: 201 }),
+  })
+  const { user } = mountPage(<NewInboundPage />, '/inbounds/new?target=2', '/inbounds/new')
+  await user.click(await screen.findByRole('radio', { name: /VLESS/ }))
+  expect(await screen.findByLabelText(t.inbounds.target)).toHaveValue(name)
+  expect(screen.getByLabelText(t.inbounds.port)).toHaveValue(443)
+  expect(screen.getByRole('button', { name: /near.example.*8 ms/ })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: t.common.create }))
+  await waitFor(() => {
+    const save = fetch.mock.calls.find(([url, init]) => url.endsWith('/inbounds') && init?.method === 'POST')
+    expect(JSON.parse(String(save?.[1]?.body))).toMatchObject({ server_id: 2, port: 443, options: { server_name: name, handshake_server: name } })
+  })
+  expect(fetch.mock.calls.filter(([url]) => url.includes('/inbounds/suggest') || url.includes('/reality/recommend'))).toHaveLength(1)
 })

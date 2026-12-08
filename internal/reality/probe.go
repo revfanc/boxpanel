@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,8 +21,11 @@ import (
 // server into a free relay for other tenants.
 const CandidateDomains = "www.microsoft.com,www.apple.com,www.bing.com"
 const ProbeTimeout = 3 * time.Second
+const ProbeHint = "请检查服务器网络和目标证书，确认支持 TLS 1.3 与 HTTP/2 后重试或更换目标。"
 
 type Target struct {
+	IP        string `json:"ip,omitempty"`
+	Locality  string `json:"locality,omitempty"`
 	Server    string `json:"server"`
 	TLS13     bool   `json:"tls13"`
 	H2        bool   `json:"h2"`
@@ -35,6 +39,7 @@ type Probe func(context.Context, string, int) Target
 // ProbeOptions isolates DNS and the TLS exchange so tests need no network.
 // Handshake must verify the certificate chain and ServerName before returning.
 type ProbeOptions struct {
+	SourceIPs []netip.Addr
 	Lookup    func(context.Context, string) ([]netip.Addr, error)
 	Handshake func(context.Context, string, string) (tls.ConnectionState, error)
 	Now       func() time.Time
@@ -61,7 +66,7 @@ func NewProbe(opts ProbeOptions) Probe {
 		opts.Now = time.Now
 	}
 	return func(ctx context.Context, server string, port int) Target {
-		result := Target{Server: server, Hint: "请检查服务器网络和目标证书，确认支持 TLS 1.3 与 HTTP/2 后重试或更换目标。"}
+		result := Target{Server: server, Hint: ProbeHint}
 		if !ValidServer(server) || port < 1 || port > 65535 {
 			return result
 		}
@@ -74,7 +79,7 @@ func NewProbe(opts ProbeOptions) Probe {
 		// Reject the entire answer if it contains internal addresses. Dial the
 		// validated IP directly, preserving SNI, to prevent DNS rebinding.
 		for _, ip := range ips {
-			if !PublicIP(ip) {
+			if !PublicIP(ip) || slices.Contains(opts.SourceIPs, ip.Unmap()) {
 				return result
 			}
 			if Cloudflare(ip) {
@@ -82,8 +87,10 @@ func NewProbe(opts ProbeOptions) Probe {
 				return result
 			}
 		}
-		start := opts.Now()
+		ips = slices.Clone(ips)
+		sort.SliceStable(ips, func(i, j int) bool { return samePrefix(opts.SourceIPs, ips[i]) && !samePrefix(opts.SourceIPs, ips[j]) })
 		for _, ip := range ips {
+			start := opts.Now()
 			state, err := opts.Handshake(ctx, net.JoinHostPort(ip.String(), strconv.Itoa(port)), server)
 			if err != nil || ctx.Err() != nil {
 				continue
@@ -94,17 +101,32 @@ func NewProbe(opts ProbeOptions) Probe {
 			result.OK = result.TLS13 && result.H2 && len(state.VerifiedChains) > 0
 			if result.OK {
 				result.Hint = ""
+				result.IP = ip.Unmap().String()
+				if samePrefix(opts.SourceIPs, ip) {
+					result.Locality = "prefix"
+				}
+				return result
 			}
-			return result
 		}
 		return result
 	}
 }
 
-func Recommend(ctx context.Context, probe Probe) []Target {
+func recommend(ctx context.Context, probe Probe, facility, known []string) []Target {
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
-	names := strings.Split(CandidateDomains, ",")
+	var names []string
+	for _, group := range [][]string{facility, known, strings.Split(CandidateDomains, ",")} {
+		for _, name := range group {
+			// Exclude shared front doors even when supplied by a package repository.
+			if name == "www.amazon.com" || name == "www.cloudflare.com" || name == "cloudfront.net" || strings.HasSuffix(name, ".cloudfront.net") {
+				continue
+			}
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
 	results := make([]Target, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
@@ -115,11 +137,20 @@ func Recommend(ctx context.Context, probe Probe) []Target {
 	good := []Target{}
 	for _, result := range results {
 		if result.OK && result.TLS13 && result.H2 {
+			if result.Locality == "" && slices.Contains(facility, result.Server) {
+				result.Locality = "facility"
+			}
 			good = append(good, result)
 		}
 	}
-	sort.SliceStable(good, func(i, j int) bool { return good[i].LatencyMS < good[j].LatencyMS })
-	return good[:min(3, len(good))]
+	sort.SliceStable(good, func(i, j int) bool {
+		nearI, nearJ := good[i].Locality != "", good[j].Locality != ""
+		if nearI != nearJ {
+			return nearI
+		}
+		return good[i].LatencyMS < good[j].LatencyMS
+	})
+	return good
 }
 
 func PublicIP(ip netip.Addr) bool {
@@ -147,4 +178,10 @@ func ValidServer(server string) bool {
 		}
 	}
 	return true
+}
+
+// ValidServerName accepts the DNS names that can be sent as TLS SNI.
+func ValidServerName(name string) bool {
+	_, err := netip.ParseAddr(name)
+	return err != nil && ValidServer(name)
 }

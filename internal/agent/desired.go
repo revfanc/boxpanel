@@ -78,6 +78,15 @@ func (m *Master) Desired(ctx context.Context, identity authenticated) (Desired, 
 	if err := tx.QueryRowContext(ctx, "SELECT protocol FROM servers WHERE id=?", identity.id).Scan(&protocol); err != nil {
 		return out, fmt.Errorf("read desired exit capability: %w", err)
 	}
+	if protocol < SharedRealityProtocol {
+		seen := map[int]bool{}
+		for _, in := range out.Inbounds {
+			if seen[in.Port] {
+				return out, ErrAgentUpgradeRequired
+			}
+			seen[in.Port] = true
+		}
+	}
 	if protocol < ExitTargetProtocol {
 		// Older nodes interpret an absent exit as a request to erase their mirror.
 		// Hold their desired state while allowing heartbeats and automatic upgrades.

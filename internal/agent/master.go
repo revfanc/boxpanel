@@ -70,6 +70,8 @@ type Master struct {
 	joins              map[string][]time.Time
 	nonces             map[nonceKey]struct{}
 	nonceOrder         list.List
+	realityMu          sync.Mutex
+	realityRequests    map[int64]pendingReality
 	logMu              sync.Mutex
 	logs               map[int64]*logStream
 	reconcile          chan struct{}
@@ -82,7 +84,7 @@ func NewMaster(writer, reader *sql.DB, now func() time.Time) *Master {
 	if now == nil {
 		now = time.Now
 	}
-	return &Master{writer: writer, reader: reader, now: now, Logger: slog.Default(), joins: make(map[string][]time.Time),
+	return &Master{realityRequests: make(map[int64]pendingReality), writer: writer, reader: reader, now: now, Logger: slog.Default(), joins: make(map[string][]time.Time),
 		nonces: make(map[nonceKey]struct{}), logs: make(map[int64]*logStream), reconcile: make(chan struct{}, 1)}
 }
 
@@ -452,6 +454,9 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	// while an apply needs up to 12s plus recovery, so applying here cancelled
 	// the work every time and turned the heartbeat into a 500.
 	m.signalReconcile()
+	if in.Protocol >= RealityProbeProtocol {
+		reply.RealityRequest = m.realityRequest(identity.id)
+	}
 	if monitoring != nil && in.Protocol >= MinNodeProtocol {
 		reply.LogRequest = m.logRequest(identity.id)
 	}

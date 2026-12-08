@@ -43,13 +43,17 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 	inbounds := slices.Clone(snapshot.Inbounds)
 	slices.SortFunc(inbounds, func(a, b Inbound) int { return compareID(a.ID, b.ID) })
 	ids, tags, ports := map[int64]bool{}, map[string]bool{}, map[int]bool{}
+	shared := snapshot.SharedRealityPorts()
 	var userTags []string
 	for _, in := range inbounds {
 		if !in.Enabled || in.ServerID != snapshot.ServerID {
 			continue
 		}
-		if in.ID <= 0 || ids[in.ID] || strings.TrimSpace(in.Tag) == "" || tags[in.Tag] || !validPort(in.Port) || ports[in.Port] {
-			return nil, fmt.Errorf("build config: inbound %d: use a positive unique ID, a nonempty unique tag and a unique port (1–65535)", in.ID)
+		if in.ID <= 0 || ids[in.ID] || strings.TrimSpace(in.Tag) == "" || tags[in.Tag] || !validPort(in.Port) {
+			return nil, fmt.Errorf("build config: inbound %d: use a positive unique ID, a nonempty unique tag and a port within 1–65535", in.ID)
+		}
+		if (ports[in.Port] && !shared[in.Port]) || (shared[in.Port] && in.Protocol != "vless_reality") {
+			return nil, fmt.Errorf("build config: inbound %d: only VLESS Reality inbounds may share a listener", in.ID)
 		}
 		if in.Protocol == "vless_reality" && in.Port == opts.ClashAPIPort {
 			return nil, fmt.Errorf("build config: inbound %d: choose a TCP port different from the Clash API port", in.ID)
@@ -61,11 +65,13 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 		}
 		cfg.Inbounds = append(cfg.Inbounds, out)
 		userTags = append(userTags, out.Tag)
-
 	}
 	forwardRoutes, err := addExitInbounds(&cfg, snapshot.Exit.Incoming, opts, tags, ports)
 	if err != nil {
 		return nil, fmt.Errorf("build config: %w", err)
+	}
+	if err := wireSharedReality(&cfg, opts, shared, ports, tags); err != nil {
+		return nil, fmt.Errorf("build shared Reality listeners: %w", err)
 	}
 	routeInputs := inbounds
 	if opts.RouteMeters != nil {

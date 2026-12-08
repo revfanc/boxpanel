@@ -138,7 +138,7 @@ CREATE TABLE inbounds (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   server_id INTEGER NOT NULL DEFAULT 1 REFERENCES servers(id),
-  UNIQUE (server_id, port),
+  -- 共享监听的协议与 SNI 约束由迁移 0026 的触发器维护。
   UNIQUE (server_id, tag)
 );
 
@@ -219,7 +219,7 @@ CREATE TABLE user_servers (                   -- T9.2，仅 all_servers=0 的用
   `servers.public_host`，覆盖初始化、设置页、引导、CLI 和备份还原后的修改。其他服务器的地址记录在各自的行。
   面板与订阅链接仍由本机设置生成，订阅中的节点地址取入站所属服务器。服务器名称允许重复，订阅按原规则去重。
 - `version` 是 boxpanel 版本，本机在 `serve` 启动时记录。空字符串表示尚无版本记录，`last_seen_at` 可为空。
-  入站与服务器通过外键关联，端口和标识分别按服务器唯一。旧入站保留 ID、原始 options、状态、备注和时间戳。
+  入站与服务器通过外键关联，标识按服务器唯一。迁移 0026 起，同一台服务器上使用不同 SNI 域名的 Reality 入站可以共用 TCP 端口，其他入站独占端口。旧入站保留 ID、原始 options、状态、备注和时间戳。
 - 迁移按 SQLite 的建表、复制、删除旧表、重命名顺序执行。在同一事务内重建表、恢复索引和触发器、检查外键并登记版本。
   外键模式仅在专用连接上暂时调整，结束时恢复。原入站 ID 的外键引用及告警发件箱对事件的引用一并保留。失败整批回滚。
   [SQLite 表结构迁移说明](https://www.sqlite.org/lang_altertable.html#making_other_kinds_of_table_schema_changes)
@@ -727,6 +727,7 @@ T7.1 的 Clash `/connections` 快照在真机 20 MB 下载中只计到约 26%，
 - 节点在一次 `Manager.Apply` 事务内替换镜像入站和有效用户，保存路由和已生效版本。镜像使用主控 ID 及节点的本机
   `server_id`。同 ID 和 UUID 的用户保留本地累计用量。镜像的到期、配额和月度重置为零，由主控提供成员资格。
   core 校验、原子替换、回滚、配置/防火墙计划不变时免重启与单机路径相同。节点完成尝试后立即心跳报告版本和安全错误代码。
+- 管理员可在所属 VPS 按需探测 Reality 目标。主控使用签名心跳向协议 10 节点下发一次性任务，只接受对应服务器和任务 ID 的结果。任务随面板请求结束释放，不增加期望版本。候选与排序见 CONFIG §5。
 - Reality 私钥只在节点 SQLite 和生成的内核配置中保存。Hysteria2 私钥文件只落在节点，权限为 0600。已应用证书使用
   与入站材料版本关联的独立路径，重试可复用暂存材料，旧路径供回滚。节点从已提交的配置读取可上报材料。
   若恢复后的本地 Reality 私钥或 Hysteria2 证书/密钥缺失，即使版本相同也重新同步并签发材料。

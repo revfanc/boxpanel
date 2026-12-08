@@ -74,7 +74,7 @@ export function NodeStep({ status, next, setBusy }: StepProps & { status: SetupS
   return <>
     <Notice>{t.setup.nodeHint}</Notice>
     {active.length > 0 && <Panel title={t.setup.existingNodes} hint={t.setup.reuse}>{active.map((node) => <p key={node.id} className="text-sm">{node.remark || node.tag} · {node.port}/{node.protocol === 'vless_reality' ? 'TCP' : 'UDP'}</p>)}</Panel>}
-    {missing ? <SuggestedForm key={missing} protocol={missing} autoRecommend onBusy={setBusy} submitLabel={t.setup.createNext} onSaved={async () => { if (missing === 'hysteria2' || !status.hysteria2 || active.some((node) => node.protocol === 'hysteria2')) await next() }} /> : <Button onClick={() => { void next() }}>{t.setup.next}</Button>}
+    {missing ? <SuggestedForm key={missing} protocol={missing} onBusy={setBusy} submitLabel={t.setup.createNext} onSaved={async () => { if (missing === 'hysteria2' || !status.hysteria2 || active.some((node) => node.protocol === 'hysteria2')) await next() }} /> : <Button onClick={() => { void next() }}>{t.setup.next}</Button>}
   </>
 }
 export function UserStep({ next, setBusy }: StepProps) {

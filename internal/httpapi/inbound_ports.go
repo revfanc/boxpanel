@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/revfanc/boxpanel/internal/agent"
 	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/reality"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
 
@@ -20,15 +23,16 @@ type inboundQuery interface {
 }
 
 type portReservations struct {
-	inbounds    []inboundRecord
-	reserved    map[int]bool
-	controlPort int // Clash API is TCP; Hysteria2 UDP may share its number.
-	sockets     map[sysinfo.Socket]bool
-	exitPorts   []int
+	inbounds      []inboundRecord
+	reserved      map[int]bool
+	sharedReality bool
+	controlPort   int // Clash API is TCP; Hysteria2 UDP may share its number.
+	sockets       map[sysinfo.Socket]bool
+	exitPorts     []int
 }
 
 func (a *api) inboundReservations(ctx context.Context, q inboundQuery, sockets map[sysinfo.Socket]bool, server inboundServer) (portReservations, error) {
-	p := portReservations{reserved: map[int]bool{}, sockets: sockets}
+	p := portReservations{sharedReality: server.local || server.protocol >= agent.SharedRealityProtocol, reserved: map[int]bool{}, sockets: sockets}
 	if server.local {
 		p.reserved[a.opts.PanelPort] = true
 		for _, key := range []db.SettingKey[int]{db.WebPort, db.ClashAPIPort} {
@@ -86,6 +90,10 @@ func containsPort(h confgen.PortHopping, port int) bool {
 	return h.Enabled && port >= h.Start && port <= h.End
 }
 func (p portReservations) check(in inboundRecord) error {
+	return p.checkPort(in, false)
+}
+
+func (p portReservations) checkPort(in inboundRecord, awaitingSNI bool) error {
 	portErr := func() error {
 		return conflict("port_in_use", "port", "请更换服务端口或跳跃范围，避开面板、控制接口、已有入站及其他程序占用的端口。")
 	}
@@ -107,7 +115,7 @@ func (p portReservations) check(in inboundRecord) error {
 	}
 	for _, old := range p.inbounds {
 		if old.ID == in.ID {
-			owned = old.Enabled && old.Port == in.Port && old.Protocol == in.Protocol
+			owned = owned || old.Enabled && old.Port == in.Port && old.Protocol == in.Protocol
 			if old.Enabled && old.Protocol == "hysteria2" {
 				oldUDPPort = old.Port
 			}
@@ -117,7 +125,18 @@ func (p portReservations) check(in inboundRecord) error {
 			return conflict("tag_exists", "tag", "请换一个尚未使用的入站标识。")
 		}
 		if old.Port == in.Port {
-			return portErr()
+			if in.Protocol != "vless_reality" || old.Protocol != "vless_reality" || (len(in.Options) == 0 && !awaitingSNI) {
+				return portErr()
+			}
+			if !p.sharedReality {
+				return conflict("shared_reality_upgrade_required", "server_id", "请先升级这台节点上的 boxpanel 并等待一次心跳，或为入站选择其他端口。")
+			}
+			var current, previous confgen.RealityOptions
+			if json.Unmarshal(old.Options, &previous) != nil || !reality.ValidServerName(previous.ServerName) ||
+				!awaitingSNI && (json.Unmarshal(in.Options, &current) != nil || !reality.ValidServerName(current.ServerName) || strings.EqualFold(current.ServerName, previous.ServerName)) {
+				return conflict("shared_reality_sni_conflict", "options.server_name", "共享端口上的每个 Reality 入站都需要不同的 SNI 域名。请更换伪装目标或监听端口。")
+			}
+			owned = owned || old.Enabled
 		}
 		if internal && containsPort(hopping(old), in.Port) {
 			return portErr()
@@ -146,6 +165,21 @@ func (p portReservations) check(in inboundRecord) error {
 	return nil
 }
 
+// Keep the original default tag for the first listener and assign a stable
+// unused suffix to another inbound created on that same public port.
+func (p portReservations) defaultTag(protocol string, port int) string {
+	base := fmt.Sprintf("%s-%d", strings.ReplaceAll(protocol, "_", "-"), port)
+	used := make(map[string]bool, len(p.inbounds))
+	for _, in := range p.inbounds {
+		used[in.Tag] = true
+	}
+	tag := base
+	for n := 2; used[tag]; n++ {
+		tag = fmt.Sprintf("%s-%d", base, n)
+	}
+	return tag
+}
+
 func (p portReservations) suggestExit() (int, error) {
 	in := inboundRecord{Protocol: "shadowsocks", Enabled: true}
 	for port := exitlink.PortFirst; port <= exitlink.PortLast; port++ {
@@ -156,19 +190,18 @@ func (p portReservations) suggestExit() (int, error) {
 	}
 	return 0, conflict("port_in_use", "port", "出口机没有可用的内部端口，请释放 20000–29999 范围内的端口或缩小端口跳跃范围后重试。")
 }
-func (p portReservations) suggest(protocol string) (int, error) {
+func (p portReservations) suggest(protocol string, options json.RawMessage) (int, error) {
 	preferred := 443
 	if protocol == "hysteria2" {
 		preferred = 8443
 	}
-	in := inboundRecord{Protocol: protocol, Enabled: true}
-	for _, port := range []int{preferred, 10000} {
-		in.Port = port
-		if p.check(in) == nil {
-			return port, nil
-		}
+	in := inboundRecord{Protocol: protocol, Enabled: true, Port: preferred, Options: options}
+	if p.checkPort(in, protocol == "vless_reality" && len(options) == 0) == nil {
+		return preferred, nil
 	}
-	for port := 10001; port <= 60000; port++ {
+	// Only the preferred Reality port is shared automatically.
+	in.Options = nil
+	for port := 10000; port <= 60000; port++ {
 		in.Port = port
 		if p.check(in) == nil {
 			return port, nil

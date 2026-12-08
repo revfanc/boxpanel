@@ -43,6 +43,12 @@ func (a *api) resourceError(w http.ResponseWriter, err error) {
 		if e.code == "reality_target_unavailable" {
 			message = "没有检测到合适的 Reality 目标"
 		}
+		if strings.HasPrefix(e.code, "shared_reality_") {
+			message = "无法共用 Reality 监听端口"
+		}
+		if e.code == "reality_probe_unavailable" {
+			message = "服务器暂时无法检测 Reality 目标"
+		}
 		if strings.HasPrefix(e.code, "exit_") {
 			message = "暂时无法配置出口服务器"
 		}

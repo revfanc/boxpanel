@@ -34,6 +34,7 @@ var (
 	UserIDHighWatermark   = SettingKey[int64]{"user_id_high_watermark"}
 	AppliedUsers          = SettingKey[[]int64]{"applied_users"}
 	ApplyGeneration       = SettingKey[string]{"apply_generation"}
+	RealityLoopbackPorts  = SettingKey[map[string]int]{"reality_loopback_ports"}
 	ClashAPIPort          = SettingKey[int]{"clash_api_port"}
 	ClashAPISecret        = SettingKey[string]{"clash_api_secret"}
 	AppliedFirewall       = SettingKey[json.RawMessage]{"applied_firewall"}

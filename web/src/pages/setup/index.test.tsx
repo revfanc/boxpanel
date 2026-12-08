@@ -156,7 +156,6 @@ it('walks all seven steps using shared forms, manual Reality fallback, and dev s
   const f = fixture({}, {
     'GET /inbounds': () => Response.json(nodes), 'GET /users': () => Response.json(users),
     '/inbounds/suggest': (init) => JSON.parse(String(init?.body)).protocol === 'vless_reality' ? failure(409, 'reality_target_unavailable') : Response.json({ protocol: 'hysteria2', port: 8443, options: hy2.options }),
-    '/reality/recommend': () => Response.json({ targets: [] }),
     'POST /inbounds': (init) => { const body = JSON.parse(String(init?.body)); if (body.protocol === 'hysteria2' && hy2Fail) return failure(422, 'singbox_check_failed'); const node = body.protocol === 'vless_reality' ? { ...inbound, ...body } : { ...hy2, ...body }; nodes.push(node); return Response.json(node) },
     'POST /users': (init) => { const saved = { ...proxyUser, ...JSON.parse(String(init?.body)) }; users.push(saved); return Response.json(saved) },
     '/system/port-probe': () => failure(409, 'system_unsupported'),
@@ -204,8 +203,7 @@ it('disables Back and skip during resource creation and reuses nodes after a pro
   const nodes: Inbound[] = []
   fixture({ step: 'node', hysteria2: false }, {
     'GET /inbounds': () => Response.json(nodes),
-    '/inbounds/suggest': () => Response.json({ protocol: inbound.protocol, port: inbound.port, options: inbound.options }),
-    '/reality/recommend': () => Response.json({ targets: [{ server: 'www.example.com', latency_ms: 12, ok: true, tls13: true, h2: true }] }),
+    '/inbounds/suggest': () => Response.json({ protocol: inbound.protocol, port: inbound.port, options: inbound.options, targets: [{ server: 'www.example.com', latency_ms: 12, ok: true, tls13: true, h2: true }] }),
     'POST /inbounds': async () => { const response = await pending.promise; nodes.push(inbound); return response },
     'PUT /setup/status': () => failure(),
   })
@@ -270,7 +268,6 @@ it('keeps the suggested port on failed Reality detection and shows only one erro
   fixture({ step: 'node', hysteria2: false }, {
     '/inbounds': () => Response.json([]),
     '/inbounds/suggest': () => Response.json({ protocol: 'vless_reality', port: 23456, options: { ...inbound.options, server_name: '', handshake_server: '' }, hint: 'Enter a Reality target manually' }),
-    '/reality/recommend': () => Response.json({ targets: [] }),
     'POST /inbounds': () => failure(422),
   })
   const { user } = mount()

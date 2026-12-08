@@ -240,8 +240,8 @@ T2.3 实现 restart、logs、config；versions、upgrade 留在后续任务。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/reality/recommend` | `{targets: [{server, tls13, h2, latency_ms, ok}]}`，前 3 个推荐 |
-| POST | `/reality/check` | `{server, port?}` → 单个检测结果；目标解析到 Cloudflare 时 `ok:false` 并在 `hint` 说明中转风险 |
+| GET | `/reality/recommend` | `{targets: [{server, ip?, locality?, tls13, h2, latency_ms, ok}]}`，可选 `server_id`、可重复的 `facility`、新建时的 `unused=1`，前 3 个推荐 |
+| POST | `/reality/check` | `{server, port?, server_id?}` → 单个检测结果；目标解析到 Cloudflare 时 `ok:false` 并在 `hint` 说明中转风险 |
 
 ## 服务器（T8.1–T9.6）
 
@@ -287,14 +287,15 @@ T9.3：远端行返回 `auto_upgrade`（布尔，默认 false），本机不返�
 | 方法 | 路径 | 请求与成功响应 |
 |---|---|---|
 | POST | `/join` | `{token, public_key, hostname, public_ip, version, protocol?}`，201 `{server_id}` |
-| POST | `/heartbeat` | `{version, protocol?, interfaces?, singbox_active, uptime, applied_generation?, sync_error?, metrics?, restart_result?, exit?, public_ip?}`。提供 `protocol` 或 `applied_generation` 时 200 `{desired_generation, protocol, version, interface, log_request?, restart_pending?, report_public_ip?}`。旧格式均省略时返回 204。顶层 uptime 为节点进程运行秒数 |
+| POST | `/heartbeat` | `{version, protocol?, interfaces?, singbox_active, uptime, applied_generation?, sync_error?, metrics?, restart_result?, exit?, public_ip?}`。提供 `protocol` 或 `applied_generation` 时 200 `{desired_generation, protocol, version, interface, log_request?, reality_request?, restart_pending?, report_public_ip?}`。旧格式均省略时返回 204。顶层 uptime 为节点进程运行秒数 |
 | GET | `/desired` | 空请求体，200 `{generation, inbounds, users, route, restart_id?, exit?}` |
+| POST | `/reality-results` | 协议 10 节点签名上报 `{id, targets, failed?}`，204。任务通过所属节点的可写心跳回复 `reality_request:{id, facility?}` 或 `{id, server, port}` 下发。 |
 | POST | `/inbound-keys` | `{inbound_id, key_id, reality_public_key?, short_id?, hy2_cert_sha256?, hy2_cert_pem?}`，204 |
 | POST | `/traffic` | `{counters:[{user_id,epoch,up,down}]}`，204 |
 | POST | `/interface-samples` | `{samples:[{sampled_at,interface,rx,tx}]}`，204 |
 | POST | `/logs` | `{id,batch_id,snapshot,lines}`，204 确认该批日志 |
 
-当前协议为 8，普通同步的最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
+当前协议为 12。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
 其签名认证通过的期望状态、流量、网卡样本及公开密钥请求返回 `426 agent_upgrade_required`。心跳回复的
 `version` / `protocol` 属于主控，`interface` 是该节点的网卡偏好，空字符串表示自动检测。
 `interfaces` 是最多 32 个互不重复的非回环 Linux 网卡名称。省略时保留上次选择列表，空数组会清空列表。
@@ -443,7 +444,7 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 新建或修改 Reality 入站时，`options.server_name` / `handshake_server` 解析到 Cloudflare 返回 `400 invalid_argument`；
 入站列表对目标已在 Cloudflare 的既有 Reality 入站附带 `warning`（解析结果按主机缓存 10 分钟，解析失败不标记）。
 
-端口、标识和跳跃范围按目标服务器校验，主控只探测本机的实际端口和 Reality 推荐。远端 Reality 的目标需手动填写。
+端口、标识和跳跃范围按目标服务器校验，主控只探测本机的实际端口。远端 Reality 目标可在所选节点上检测，也可手动填写。
 远端 Reality 写请求中的 `private_key`、`public_key` 和 `short_ids` 返回 400，由节点生成。
 移动入站会按新归属重新分配 Reality 密钥或 Hysteria2 证书。修改远端 Hysteria2 的 SNI 会重新进入 `pending`。
 
@@ -506,10 +507,11 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
   options 使用 CONFIG.md §1 的协议字段，永不返回 `private_key` 或 `obfs_password`；
   Reality 保留 `public_key`。其他未知存储字段也不透传。时间为 Unix 秒。
 - POST 必须提供 `protocol`（仅 vless_reality / hysteria2）；可选 `port/tag/enabled/remark/options`。
-  默认 enabled=true、remark=""；端口优先 443/TCP、8443/UDP，已占用时在 10000–60000
+  默认 enabled=true、remark=""；端口优先 443/TCP、8443/UDP。兼容的 Reality 入站默认共用 443，首选端口冲突时在 10000–60000
   中选择空闲端口；tag 默认 `vless-reality-<port>` / `hysteria2-<port>`。
+  多个 VLESS + Reality 入站显式填写同一端口时，每个入站须提供不同的 DNS 名称作为 `options.server_name`。名称比较忽略大小写；同名或 IP 型 SNI 返回 `409 shared_reality_sni_conflict`。自动生成的 tag 重名时使用 `-2`、`-3` 等后缀。远端需要协议 11，否则新增共享入站返回 `409 shared_reality_upgrade_required`。旧节点拉取含共享端口的快照返回 426。
   tag 限 1–64 位 `[a-zA-Z0-9_-]` 且唯一，remark 最多 1024 字节。
-- Reality 未给 server_name 时使用本机 TLS 检测后的首个推荐目标；没有合格目标返回
+- Reality 新建请求省略 server_name 时在写事务内排除本服务器已分配的 Reality SNI（含停用、其他端口和等待同步的入站，忽略大小写）。按同前缀优先、握手延迟升序选择首项。没有可用候选返回
   `409 reality_target_unavailable`，提示检查网络或手动填写目标，不把未检测域名当作可用推荐。
   handshake_server 默认跟随创建时的 server_name、handshake_port=443、fingerprint=chrome；
   自动生成 X25519 密钥对和一个 16 位 short ID。short_ids 接受 1–16 个偶数长度的 8–16 位 hex。
@@ -520,13 +522,14 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
 - PUT 采用**部分更新**：省略的顶层及 options 字段保持原值（包括私钥和混淆密码），
   port_hopping 也逐字段合并；数组整体替换。不允许切换 protocol，需新建入站。
   更新 port 不自动更改 tag；显式空混淆密码表示关闭混淆。禁用记录同样校验参数。
-- 端口须为 1–65535；事务内检查本机入站的唯一端口（含禁用记录）、面板 DB/实际监听端口、
+- 端口须为 1–65535；事务内检查同服务器入站端口（含禁用记录）、面板 DB/实际监听端口、
   Clash TCP 控制端口及启用 Hysteria2 的跳跃冲突，返回 `409 port_in_use`；tag 重复为 `409 tag_exists`。
   Linux 生产在进入 Apply 前用可注入的 `ss -H -lntu` 快照检查对应协议的系统监听，
   保持原端口的已启用入站视为自身监听。检查失败返回 500 并提示安装 iproute2/检查权限。
   快照不预留端口；之后被抢占仍由 Apply 重启/存活检查发现并回滚。
-- suggest 接收 `{protocol}`，返回可直接作为 POST body 的 `{protocol,port,options}`。
-  T6.3：Reality 探测全部失败仍返回 200 和推荐端口；options.server_name/handshake_server 为空，
+- suggest 接收 `{protocol,server_id?,include_targets?}`，默认返回 `{protocol,port,options}`。
+  本机和在线远端均从所属 VPS 检测并预填未用 SNI。`include_targets:true` 时附加排序后的 `targets`（最多 3 项，仅用于展示）。远端离线、探测不可用或候选用尽时，保留推荐端口和手填提示。
+  T6.3：本机 Reality 探测全部失败仍返回 200 和推荐端口；options.server_name/handshake_server 为空，
   附可操作的顶层 hint。创建仍要求手填目标，调用方不要把 hint 作为创建字段回传。
   原文“密钥…”与凭证不出 API 的规则冲突：最小修正为 suggest **不返回私钥，也不返回
   无法复用的临时公钥**；创建时在服务端生成新密钥并返回公钥。suggest 不落库、不预留端口。
@@ -564,9 +567,9 @@ JSON 请求沿用 8 KiB 限制，拒绝 null（含嵌套字段）、重复/未�
 
 **Reality 探测**：
 
-- 候选域名集中在 `internal/reality/probe.go` 的常量 `CandidateDomains`，不在 T3.1 增加设置覆盖接口。
-  recommend 并发检测候选，共享最多 3 秒窗口，只返回证书有效、TLS 1.3、ALPN=h2 的结果，
-  按握手耗时升序取前三，同耗时保持候选顺序；全失败时 `200 {targets:[]}`。
+- recommend 默认使用本机。传入 `server_id` 后由所属服务器解析和握手。候选来源见 CONFIG §5，`facility` 每项为一个 DNS 名称，最多 12 项。检测共享 3 秒窗口，仅返回证书有效、TLS 1.3 且协商 h2 的目标。
+- 成功结果的 `ip` 是握手地址。默认同前缀（`locality:"prefix"`）与本次标注的同机房候选（`"facility"`）共同进入优先组，其余列在其后。同组按耗时升序，同耗时保留候选顺序。新建使用 `unused=1`，先排除所属 VPS 已分配的域名，再按同前缀优先、握手耗时升序、域名升序选出前 3 项。协议 10/11 的远端仅返回原推荐的前 3 项供筛选。全失败返回 `200 {targets:[]}`。
+- 每台远端服务器同时接受一个探测，主控最多等待 25 秒（含心跳）。旧节点、离线、任务冲突或超时返回 `409 reality_probe_unavailable` 和处理建议。探测不修改配置。
 - check 的 server 必填，仅接受 ASCII 公网域名/公网 IP（不接受 URL、host:port、私网/回环地址）；
   port 默认 443，范围 1–65535。参数错误 400；网络、证书、协议不合格为 200 且 `ok=false`，
   附 `hint` 告知检查网络/证书或更换目标；不返回原始网络错误。latency_ms 为成功 TLS 握手耗时，

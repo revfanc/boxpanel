@@ -17,29 +17,32 @@ import (
 )
 
 const (
-	Prefix                  = "/api/agent/v1"
-	HeaderServer            = "X-Boxpanel-Server"
-	HeaderTimestamp         = "X-Boxpanel-Timestamp"
-	HeaderNonce             = "X-Boxpanel-Nonce"
-	HeaderSignature         = "X-Boxpanel-Signature"
-	HeartbeatInterval       = 30 * time.Second
-	SyncInterval            = 20 * time.Second
-	OfflineAfter            = 90 * time.Second
-	nonceLifetime           = 5 * time.Minute
-	maxClockSkew            = 120
-	TrafficPath             = Prefix + "/traffic"
-	MaxTrafficBody          = 1 << 20
-	MaxHeartbeatBody        = 4 << 20
-	MaxTrafficUsers         = 10_000
-	ExitTargetProtocol      = exitlink.ExitTargetProtocol
-	UDPProbeProtocol        = exitlink.UDPProbeProtocol
-	ProtocolVersion         = UDPProbeProtocol
-	MinNodeProtocol         = 2
-	MinMasterProtocol       = 2
-	InterfaceSamplesPath    = Prefix + "/interface-samples"
-	MaxInterfaceSamplesBody = 256 << 10
-	MaxInterfaceSamples     = 1000
-	MaxInterfaceNames       = 32
+	Prefix                    = "/api/agent/v1"
+	HeaderServer              = "X-Boxpanel-Server"
+	HeaderTimestamp           = "X-Boxpanel-Timestamp"
+	HeaderNonce               = "X-Boxpanel-Nonce"
+	HeaderSignature           = "X-Boxpanel-Signature"
+	HeartbeatInterval         = 30 * time.Second
+	SyncInterval              = 20 * time.Second
+	OfflineAfter              = 90 * time.Second
+	nonceLifetime             = 5 * time.Minute
+	maxClockSkew              = 120
+	TrafficPath               = Prefix + "/traffic"
+	MaxTrafficBody            = 1 << 20
+	MaxHeartbeatBody          = 4 << 20
+	MaxTrafficUsers           = 10_000
+	ExitTargetProtocol        = exitlink.ExitTargetProtocol
+	UDPProbeProtocol          = exitlink.UDPProbeProtocol
+	RealityProbeProtocol      = 10
+	SharedRealityProtocol     = 11
+	RealityCandidatesProtocol = 12
+	ProtocolVersion           = RealityCandidatesProtocol
+	MinNodeProtocol           = 2
+	MinMasterProtocol         = 2
+	InterfaceSamplesPath      = Prefix + "/interface-samples"
+	MaxInterfaceSamplesBody   = 256 << 10
+	MaxInterfaceSamples       = 1000
+	MaxInterfaceNames         = 32
 )
 
 type Registration struct {
@@ -141,11 +144,12 @@ type InboundKeys struct {
 }
 
 type HeartbeatReply struct {
-	ReportPublicIP    bool   `json:"report_public_ip,omitempty"`
-	DesiredGeneration int64  `json:"desired_generation"`
-	Protocol          int    `json:"protocol"`
-	Version           string `json:"version"`
-	Interface         string `json:"interface"`
+	RealityRequest    *RealityRequest `json:"reality_request,omitempty"`
+	ReportPublicIP    bool            `json:"report_public_ip,omitempty"`
+	DesiredGeneration int64           `json:"desired_generation"`
+	Protocol          int             `json:"protocol"`
+	Version           string          `json:"version"`
+	Interface         string          `json:"interface"`
 	// AutoUpgrade asks the node to follow Version when it is a newer release.
 	// Older nodes ignore the field, so the protocol version is unchanged.
 	AutoUpgrade         bool        `json:"auto_upgrade,omitempty"`

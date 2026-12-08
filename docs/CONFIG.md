@@ -29,7 +29,15 @@
   表述有歧义：1.14.4 实际接受至多 **8 字节**（16 位 hex），已用二进制校验 8/16 位 short ID。
   `short_ids` 是面板存储字段，服务端字段为 `tls.reality.short_id` 数组；`public_key` 和
   `fingerprint` 仅供客户端使用，不输出到服务端配置。
-- 伪装目标默认从内置候选列表中自动挑选，见 §5。
+- 伪装目标默认从所属服务器探测合格的候选域名中挑选，见 §5。
+
+#### 同端口的多个 Reality 入站
+
+同一台 VPS 上可为多个入站填写同一个 TCP 端口（例如 443）。每个入站使用独立的 SNI 域名、公私钥、Short ID 与入站标识。订阅导出公网端口和该入站自己的客户端参数。
+
+有两个及以上启用成员时，sing-box 在公网端口创建一个 TCP direct 入站，限定此入口嗅探 TLS。每个已配置的 SNI 精确匹配到一个固定的回环地址和端口；无匹配规则的连接在该入口拒绝。内层 VLESS 继续处理 Reality 握手、认证、路由和流量记账，其 TCP 对端地址为回环地址。分流规则先于常规路由执行。[direct 入站（1.14.4）](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/inbound/direct.md) · [路由动作（1.14.4）](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/route/rule_action.md)
+
+节点在本机分配后端端口，和配置变更一起提交；后续生效复用相同的端口。防火墙为公网端口保留一条 TCP 放行规则。只剩一个启用成员时恢复为该 VLESS 入站直接监听，原有订阅参数继续有效。
 
 ### hysteria2
 
@@ -130,7 +138,7 @@
 ### T2.2 接口与字段核对
 
 `confgen.Build(snapshot, options) ([]byte, error)` 是纯生成函数：调用方提供一致 DB 快照中的
-`Inbounds/Users/BlockBittorrent`，以及 `Options.Now`、按入站 ID 索引的 `Hysteria2TLS`
+`Inbounds/Users/BlockBittorrent`，以及 `Options.Now`、共享端口时按 tag 索引的回环端口 `RealityPorts`、按入站 ID 索引的 `Hysteria2TLS`
 证书绝对路径、`ClashAPIPort/ClashAPISecret` 和 Linux 生产的 `UserRoutingMarks=true`。这些运行时参数必须明确提供；生成器不读取 DB、
 时钟或证书文件，也不选择端口或生成随机值。Clash API 固定绑定 `127.0.0.1`，要求非空 secret，
 拒绝与 VLESS TCP 端口冲突。调用方在后续生效流程中一次性生成/保存控制端口和随机 secret，
@@ -563,7 +571,10 @@ bypass_cn/global 通过默认 nameserver 覆盖未收录域名，生成的订阅
   「优选 IP」替他人中转流量。检测、推荐、新建与修改入站均拒绝解析到 Cloudflare 公布 IP 段（`internal/reality/cdn.go`）的目标；
   T3.1 不新增设置覆盖入口（设置接口属于 T3.2）。域名只是候选，每次须重新验证可用性。
 - 对每个候选从**服务器本机**发起 TLS 握手，判定：支持 TLS 1.3、ALPN 协商到 `h2`、证书有效、握手耗时。
-- 推荐：满足条件者按耗时升序取前 3；引导流程默认选第 1 个。
+- 所属 VPS 从本机已配置的 Reality SNI（最近 12 个）、APT/YUM 软件源的镜像域名（最多 8 个）、内置域名和本次填写的同机房域名（最多 12 个）中去重取候选。软件源只提供域名，探测统一使用 443 和系统信任链。
+- 手动检测时，实际握手地址与 VPS 公网地址同前缀（IPv4 /24、IPv6 /64）或管理员标注的同机房候选进入优先组，两组各自按握手耗时升序，合并后取前 3 个。
+- 新建入站及引导自动选择时，先排除本服务器已分配的 Reality SNI（含停用记录），再优先选择实际握手地址同前缀的候选。各组按握手耗时升序，同耗时按域名升序。协议 12 的远端返回完整候选给主控筛选，协议 10/11 的远端只能从原推荐的前 3 项中筛选。
+- 同前缀是一项地址匹配；物理机房信息来自管理员。DNS 回答含 VPS 自身地址时跳过整个候选。多个合规地址先尝试同前缀地址，以实际成功的那次握手计时。推荐结果中的 IP 用于展示，选用后入站仍保存域名。
 - API 也支持检测用户自填的目标。T3.1 的超时、公网地址限制、可注入 DNS/TLS 与失败返回见 API.md；
   探测在写事务之前完成，mutation 不访问网络。自动选择没有合格结果时拒绝创建并给出重试建议。
 

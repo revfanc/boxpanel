@@ -29,6 +29,7 @@ type dnsServer struct {
 }
 
 type inboundConfig struct {
+	Network               string       `json:"network,omitempty"`
 	Type                  string       `json:"type"`
 	Tag                   string       `json:"tag"`
 	Listen                string       `json:"listen"`
@@ -112,22 +113,25 @@ type routeConfig struct {
 }
 
 type routeRule struct {
-	RuleSet     []string    `json:"rule_set,omitempty"`
-	Network     []string    `json:"network,omitempty"`
-	AuthUser    []string    `json:"auth_user,omitempty"`
-	Outbound    string      `json:"outbound,omitempty"`
-	Protocol    string      `json:"protocol,omitempty"`
-	IPIsPrivate bool        `json:"ip_is_private,omitempty"`
-	Action      string      `json:"action,omitempty"`
-	Server      string      `json:"server,omitempty"`
-	Inbound     []string    `json:"inbound,omitempty"`
-	SourceIP    []string    `json:"source_ip_cidr,omitempty"`
-	Invert      bool        `json:"invert,omitempty"`
-	Type        string      `json:"type,omitempty"`
-	Mode        string      `json:"mode,omitempty"`
-	Rules       []routeRule `json:"rules,omitempty"`
-	Domain      []string    `json:"domain,omitempty"`
-	Suffix      []string    `json:"domain_suffix,omitempty"`
+	Sniffer         []string    `json:"sniffer,omitempty"`
+	OverrideAddress string      `json:"override_address,omitempty"`
+	OverridePort    int         `json:"override_port,omitempty"`
+	RuleSet         []string    `json:"rule_set,omitempty"`
+	Network         []string    `json:"network,omitempty"`
+	AuthUser        []string    `json:"auth_user,omitempty"`
+	Outbound        string      `json:"outbound,omitempty"`
+	Protocol        string      `json:"protocol,omitempty"`
+	IPIsPrivate     bool        `json:"ip_is_private,omitempty"`
+	Action          string      `json:"action,omitempty"`
+	Server          string      `json:"server,omitempty"`
+	Inbound         []string    `json:"inbound,omitempty"`
+	SourceIP        []string    `json:"source_ip_cidr,omitempty"`
+	Invert          bool        `json:"invert,omitempty"`
+	Type            string      `json:"type,omitempty"`
+	Mode            string      `json:"mode,omitempty"`
+	Rules           []routeRule `json:"rules,omitempty"`
+	Domain          []string    `json:"domain,omitempty"`
+	Suffix          []string    `json:"domain_suffix,omitempty"`
 }
 
 type experimentalConfig struct {
