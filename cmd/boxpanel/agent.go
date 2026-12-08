@@ -184,11 +184,13 @@ func serveAgent(ctx context.Context, conn *sql.DB, opts serveOptions, logger *sl
 		node.Accounting = traffic.NewNodeCollector(conn, reader, nil, bootID)
 		scheduler := traffic.NewScheduler(node.Accounting, nil, nil, logger)
 		netDone, trafficDone, exitDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		coreDone := make(chan struct{})
+		go func() { defer close(coreDone); manager.RunCoreUpgrades(workerCtx, nil, logger) }()
 		go func() { defer close(netDone); network.RunTraffic(workerCtx) }()
 		go func() { defer close(trafficDone); scheduler.RunAccounting(workerCtx) }()
 		exitMonitor := agent.ExitMonitor{SingboxBinary: opts.core.binary, DetectIP: sysinfo.DefaultIPProbe, Writer: conn, Reader: reader, Manager: manager, BootID: bootID, Logger: logger}
 		go func() { defer close(exitDone); exitMonitor.Run(workerCtx) }()
-		defer func() { cancel(); <-netDone; <-trafficDone; <-exitDone }()
+		defer func() { cancel(); <-netDone; <-trafficDone; <-exitDone; <-coreDone }()
 	}
 	logger.Info("已启动节点模式", "server_id", master.ServerID)
 	started := time.Now()

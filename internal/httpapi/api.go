@@ -33,6 +33,7 @@ import (
 const CookieName = "boxpanel_session"
 
 type Options struct {
+	CoreRelease   func(context.Context) (string, error)
 	AgentSigner   crypto.Signer
 	handoff       bool
 	MasterUpgrade MasterUpgrade

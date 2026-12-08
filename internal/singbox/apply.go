@@ -216,6 +216,9 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 		return fmt.Errorf("lock config apply: %w", err)
 	}
 	defer unlock()
+	if err := m.recoverCoreUpgrade(recoveryBase); err != nil {
+		return fmt.Errorf("recover interrupted core upgrade: %w", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

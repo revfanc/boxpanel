@@ -249,6 +249,7 @@ func (a *api) agentAuthenticated(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !agent.ValidMetadata(in.Version, 128) || in.Uptime < 0 || in.Protocol < 0 || !agent.ValidInterfaces(in.Interfaces) || !agent.ValidSyncError(in.SyncError) ||
+			in.CoreUpgrade != nil && (in.Protocol < agent.CoreUpgradeProtocol || !in.CoreUpgrade.Valid()) ||
 			!in.Metrics.Valid() || !in.RestartResult.Valid() || !in.Exit.Valid(in.Protocol) ||
 			in.AppliedGeneration != nil && *in.AppliedGeneration < 0 || in.AppliedGeneration == nil && in.SyncError != "" {
 			writeError(w, 400, "invalid_argument", "节点心跳内容无效", "请检查节点 boxpanel 版本后重试。")

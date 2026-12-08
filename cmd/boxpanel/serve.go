@@ -305,8 +305,12 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 			return httpapi.AgentHandoff(httpapi.Options{AgentSigner: certificates.FallbackSigner(), DB: conn, ReadDB: reader, WebPath: a.path, PanelPort: a.port, Agents: nodes, Migration: migrations, Logger: logger})
 		}
 	}
+	var coreRelease func(context.Context) (string, error)
+	if monitorHost {
+		coreRelease = (singbox.Installer{}).Recommended
+	}
 	panel.build = func(settings httpapi.PanelSettings) (http.Handler, error) {
-		api := httpapi.New(service, httpapi.Options{SingboxBinary: opts.core.binary, MasterUpgrade: masterUpgrade, WebPath: settings.WebPath, Dev: opts.dev, Logger: logger, System: system, Singbox: manager, DB: conn, ReadDB: reader, Applier: manager, PanelPort: settings.WebPort, Subscriptions: store, PreparePanel: panel.prepare, Certificates: certificates, Backups: backupAPI, Migration: migrations, Alerts: alertService, Agents: nodes, AgentPin: certificates.FallbackPin,
+		api := httpapi.New(service, httpapi.Options{CoreRelease: coreRelease, SingboxBinary: opts.core.binary, MasterUpgrade: masterUpgrade, WebPath: settings.WebPath, Dev: opts.dev, Logger: logger, System: system, Singbox: manager, DB: conn, ReadDB: reader, Applier: manager, PanelPort: settings.WebPort, Subscriptions: store, PreparePanel: panel.prepare, Certificates: certificates, Backups: backupAPI, Migration: migrations, Alerts: alertService, Agents: nodes, AgentPin: certificates.FallbackPin,
 			RealityLookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
 				return net.DefaultResolver.LookupNetIP(ctx, "ip", name)
 			}})
@@ -369,7 +373,9 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 	go func() { defer close(alertsDone); alertService.Run(workerCtx) }()
 	trafficDone := make(chan struct{})
 	exitDone := make(chan struct{})
+	coreDone := make(chan struct{})
 	if monitorHost {
+		go func() { defer close(coreDone); manager.RunCoreUpgrades(workerCtx, alertOptions.Maintenance, logger) }()
 		scheduler := traffic.NewScheduler(traffic.NewCollector(conn, reader, nil), manager, nil, logger)
 		scheduler.RenewCertificates = manager.RenewHysteriaCertificates
 		scheduler.OnStopped = alertService.UserStopped
@@ -382,6 +388,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 			Logger: logger, OnTransition: alertService.ExitAvailability, Maintenance: alertOptions.Maintenance}
 		go func() { defer close(exitDone); exitMonitor.Run(workerCtx) }()
 	} else {
+		close(coreDone)
 		close(trafficDone)
 		close(exitDone)
 	}
@@ -390,6 +397,7 @@ func serve(ctx context.Context, opts serveOptions, logger *slog.Logger, stdout i
 		<-workerDone
 		<-trafficDone
 		<-exitDone
+		<-coreDone
 		<-backupDone
 		<-alertsDone
 		<-nodesDone

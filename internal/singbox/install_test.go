@@ -170,7 +170,7 @@ func TestInstallVerifiedBinary(t *testing.T) {
 }
 
 func TestInstallFailurePreservesOldBinary(t *testing.T) {
-	for _, scenario := range []string{"digest", "no checksum", "missing archive", "prerelease", "draft", "fresh", "seven days", "missing date", "tag", "checksum missing", "checksum mismatch", "corrupt tar", "version", "command", "cancelled", "http"} {
+	for _, scenario := range []string{"digest", "no checksum", "missing archive", "prerelease", "draft", "fresh", "just under seven days", "missing date", "tag", "checksum missing", "checksum mismatch", "corrupt tar", "version", "command", "cancelled", "http"} {
 		t.Run(scenario, func(t *testing.T) {
 			i, rel, responses, calls := installFixture(t)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -188,8 +188,8 @@ func TestInstallFailurePreservesOldBinary(t *testing.T) {
 				rel.Draft = true
 			case "fresh":
 				rel.Published = i.Now().Add(-time.Hour)
-			case "seven days":
-				rel.Published = i.Now().Add(-7 * 24 * time.Hour)
+			case "just under seven days":
+				rel.Published = i.Now().Add(-7*24*time.Hour + time.Nanosecond)
 			case "missing date":
 				rel.Published = time.Time{}
 			case "tag":

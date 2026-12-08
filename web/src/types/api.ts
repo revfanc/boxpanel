@@ -135,7 +135,17 @@ export interface RestartState {
   status: 'pending' | 'succeeded' | 'failed'
   error?: string
 }
+export interface CoreUpgradeJob {
+  id: string
+  target: string
+  previous?: string
+  state: 'queued' | 'downloading' | 'checking' | 'switching' | 'succeeded' | 'failed' | 'rolled_back' | 'recovery_failed'
+  error?: string
+}
 export interface ServerStatus {
+  core_upgrade_requires_agent?: boolean
+  can_upgrade_core?: boolean
+  core_upgrade?: CoreUpgradeJob
   server_id: number
   metrics: ServerMetrics | null
   metrics_at: number | null

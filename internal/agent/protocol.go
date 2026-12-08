@@ -14,6 +14,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/exitlink"
+	"github.com/revfanc/boxpanel/internal/singbox"
 )
 
 const (
@@ -36,7 +37,8 @@ const (
 	RealityProbeProtocol      = 10
 	SharedRealityProtocol     = 11
 	RealityCandidatesProtocol = 12
-	ProtocolVersion           = RealityCandidatesProtocol
+	CoreUpgradeProtocol       = 13
+	ProtocolVersion           = CoreUpgradeProtocol
 	MinNodeProtocol           = 2
 	MinMasterProtocol         = 2
 	InterfaceSamplesPath      = Prefix + "/interface-samples"
@@ -59,17 +61,18 @@ type Identity struct {
 }
 
 type Heartbeat struct {
-	PublicIP          string         `json:"public_ip,omitempty"`
-	Metrics           *Metrics       `json:"metrics,omitempty"`
-	Version           string         `json:"version"`
-	Protocol          int            `json:"protocol,omitempty"`
-	Interfaces        []string       `json:"interfaces,omitzero"`
-	SingboxActive     bool           `json:"singbox_active"`
-	Uptime            int64          `json:"uptime"`
-	AppliedGeneration *int64         `json:"applied_generation,omitempty"`
-	SyncError         string         `json:"sync_error,omitempty"`
-	RestartResult     *RestartResult `json:"restart_result,omitempty"`
-	Exit              *ExitReport    `json:"exit,omitempty"`
+	CoreUpgrade       *singbox.CoreUpgrade `json:"core_upgrade,omitempty"`
+	PublicIP          string               `json:"public_ip,omitempty"`
+	Metrics           *Metrics             `json:"metrics,omitempty"`
+	Version           string               `json:"version"`
+	Protocol          int                  `json:"protocol,omitempty"`
+	Interfaces        []string             `json:"interfaces,omitzero"`
+	SingboxActive     bool                 `json:"singbox_active"`
+	Uptime            int64                `json:"uptime"`
+	AppliedGeneration *int64               `json:"applied_generation,omitempty"`
+	SyncError         string               `json:"sync_error,omitempty"`
+	RestartResult     *RestartResult       `json:"restart_result,omitempty"`
+	Exit              *ExitReport          `json:"exit,omitempty"`
 }
 
 var encoding = base64.RawURLEncoding.Strict()
@@ -144,12 +147,14 @@ type InboundKeys struct {
 }
 
 type HeartbeatReply struct {
-	RealityRequest    *RealityRequest `json:"reality_request,omitempty"`
-	ReportPublicIP    bool            `json:"report_public_ip,omitempty"`
-	DesiredGeneration int64           `json:"desired_generation"`
-	Protocol          int             `json:"protocol"`
-	Version           string          `json:"version"`
-	Interface         string          `json:"interface"`
+	CoreUpgradeAck    string               `json:"core_upgrade_ack,omitempty"`
+	CoreUpgrade       *singbox.CoreUpgrade `json:"core_upgrade,omitempty"`
+	RealityRequest    *RealityRequest      `json:"reality_request,omitempty"`
+	ReportPublicIP    bool                 `json:"report_public_ip,omitempty"`
+	DesiredGeneration int64                `json:"desired_generation"`
+	Protocol          int                  `json:"protocol"`
+	Version           string               `json:"version"`
+	Interface         string               `json:"interface"`
 	// AutoUpgrade asks the node to follow Version when it is a newer release.
 	// Older nodes ignore the field, so the protocol version is unchanged.
 	AutoUpgrade         bool        `json:"auto_upgrade,omitempty"`

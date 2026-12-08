@@ -21,6 +21,7 @@ import (
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/exitservice"
+	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 )
 
@@ -435,6 +436,23 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 	}
 	if err := recordRestartResult(ctx, tx, identity.id, in.RestartResult); err != nil {
 		return reply, err
+	}
+	if in.Protocol >= CoreUpgradeProtocol {
+		if in.CoreUpgrade != nil {
+			if err := singbox.RecordCoreReport(ctx, tx, identity.id, *in.CoreUpgrade); err != nil {
+				return reply, err
+			}
+		}
+		job, err := singbox.CurrentCoreUpgrade(ctx, tx, identity.id)
+		if err != nil {
+			return reply, err
+		}
+		if report := in.CoreUpgrade; report != nil && !report.Active() {
+			reply.CoreUpgradeAck = report.ID
+		}
+		if job != nil && job.State == "queued" {
+			reply.CoreUpgrade = job
+		}
 	}
 	if in.Protocol >= ExitTargetProtocol {
 		if err := m.recordExitReport(ctx, tx, identity.id, in.Exit, now); err != nil {
