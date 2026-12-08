@@ -24,8 +24,9 @@ func Migrate(ctx context.Context, conn *sql.DB) error {
 }
 
 const (
-	serversMigration = "migrations/0004_servers.sql"
-	agentsMigration  = "migrations/0005_agents.sql"
+	sharedRealityMigration = "migrations/0026_shared_reality.sql"
+	serversMigration       = "migrations/0004_servers.sql"
+	agentsMigration        = "migrations/0005_agents.sql"
 )
 
 func migrate(ctx context.Context, pool *sql.DB, source fs.FS) error {
@@ -58,7 +59,7 @@ func migrate(ctx context.Context, pool *sql.DB, source fs.FS) error {
 		return fmt.Errorf("reserve database migration connection: %w", err)
 	}
 	defer conn.Close()
-	if slices.Contains(names, serversMigration) || slices.Contains(names, agentsMigration) {
+	if slices.Contains(names, serversMigration) || slices.Contains(names, agentsMigration) || slices.Contains(names, sharedRealityMigration) {
 		restore, err := prepareTableRebuild(ctx, conn)
 		if err != nil {
 			return err
@@ -161,6 +162,8 @@ func applyMigration(ctx context.Context, tx *sql.Tx, name, script string) error 
 	switch name {
 	case serversMigration:
 		tables = "('inbounds','server_traffic_samples','alert_events')"
+	case sharedRealityMigration:
+		tables = "('inbounds')"
 	case agentsMigration:
 		tables = "('servers')"
 	default:

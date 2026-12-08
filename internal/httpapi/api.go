@@ -83,9 +83,6 @@ func New(service *auth.Service, opts Options) http.Handler {
 			return agent.TestProxyNetworks(ctx, opts.SingboxBinary, p)
 		}
 	}
-	if opts.RealityProbe == nil {
-		opts.RealityProbe = reality.NewProbe(reality.ProbeOptions{})
-	}
 	if opts.ListeningPorts == nil {
 		opts.ListeningPorts = func(ctx context.Context) (map[sysinfo.Socket]bool, error) {
 			if opts.Dev || runtime.GOOS != "linux" {

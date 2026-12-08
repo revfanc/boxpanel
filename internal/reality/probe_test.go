@@ -100,7 +100,7 @@ func TestRecommendationsFilterSortLimitAndEmpty(t *testing.T) {
 		t.Error("unknown candidate")
 		return Target{}
 	}
-	got := Recommend(context.Background(), probe)
+	got := recommend(context.Background(), probe, nil, nil)
 	// The first candidate fails; the rest are sorted by latency (lower first).
 	want := []string{names[2], names[1]}
 	var actual []string
@@ -110,7 +110,7 @@ func TestRecommendationsFilterSortLimitAndEmpty(t *testing.T) {
 	if !reflect.DeepEqual(actual, want) {
 		t.Fatalf("got %v", actual)
 	}
-	if empty := Recommend(context.Background(), func(context.Context, string, int) Target { return Target{} }); empty == nil || len(empty) != 0 {
+	if empty := recommend(context.Background(), func(context.Context, string, int) Target { return Target{} }, nil, nil); empty == nil || len(empty) != 0 {
 		t.Fatal(empty)
 	}
 }
@@ -154,5 +154,59 @@ func TestCloudflareTargetsAreRefused(t *testing.T) {
 	}})
 	if result := probe(t.Context(), "cf.example.com", 443); result.OK || result.Hint != CloudflareHint || handshakes != 0 {
 		t.Fatalf("Cloudflare target not refused before handshake: %+v handshakes=%d", result, handshakes)
+	}
+}
+
+func TestLocalityUsesVerifiedPeerAndSuccessfulHandshakeDuration(t *testing.T) {
+	for _, tc := range []struct{ self, near, far string }{
+		{"203.0.113.7", "203.0.113.41", "198.51.100.4"},
+		{"2001:db8:1:2::7", "2001:db8:1:2::42", "2001:db8:1:3::2"},
+	} {
+		for _, nearOK := range []bool{true, false} {
+			now := time.Now()
+			var attempts []string
+			probe := NewProbe(ProbeOptions{
+				SourceIPs: []netip.Addr{netip.MustParseAddr(tc.self)},
+				Lookup: func(context.Context, string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr(tc.far), netip.MustParseAddr(tc.near)}, nil
+				},
+				Now: func() time.Time { return now },
+				Handshake: func(_ context.Context, addr, name string) (tls.ConnectionState, error) {
+					ip := netip.MustParseAddrPort(addr).Addr().String()
+					attempts = append(attempts, ip)
+					now = now.Add(5 * time.Millisecond)
+					if ip == tc.near && !nearOK {
+						return tls.ConnectionState{}, nil
+					}
+					return tls.ConnectionState{Version: tls.VersionTLS13, NegotiatedProtocol: "h2", VerifiedChains: [][]*x509.Certificate{{{}}}}, nil
+				},
+			})
+			result := probe(t.Context(), "site.example", 443)
+			if !result.OK || result.LatencyMS != 5 || (result.Locality == "prefix") != nearOK || attempts[0] != tc.near || (!nearOK && len(attempts) != 2) {
+				t.Fatalf("result=%+v attempts=%v", result, attempts)
+			}
+		}
+	}
+}
+
+func TestRecommendationsSortNearbyCandidatesByLatency(t *testing.T) {
+	probe := func(_ context.Context, name string, _ int) Target {
+		r := Target{Server: name, OK: true, TLS13: true, H2: true, LatencyMS: 1}
+		switch name {
+		case "near.example":
+			r.Locality = "prefix"
+			r.LatencyMS = 80
+		case "first.example":
+			r.LatencyMS = 12
+		case "second.example":
+			r.LatencyMS = 20
+		case "broken.example":
+			r.OK = false
+		}
+		return r
+	}
+	targets := recommend(t.Context(), probe, []string{"second.example", "first.example", "broken.example"}, []string{"near.example", "first.example"})
+	if len(targets) < 3 || targets[0].Server != "first.example" || targets[0].Locality != "facility" || targets[1].Server != "second.example" || targets[2].Server != "near.example" || targets[2].Locality != "prefix" {
+		t.Fatal(targets)
 	}
 }

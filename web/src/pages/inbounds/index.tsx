@@ -102,7 +102,9 @@ function InboundList({ servers, filter, scoped = false }: { servers: Server[]; f
               {node.remark && node.tag !== node.remark && <div className="text-xs font-normal text-muted-foreground">{node.tag}</div>}
             </th>
             {!scoped && <td>{server ? <Link className="underline-offset-4 hover:underline" to={serverPath(server.id, 'inbounds')}>{server.name}</Link> : t.common.unknown}</td>}
-            <td>{node.protocol === 'vless_reality' ? t.inbounds.reality : t.inbounds.hysteria2}</td>
+            <td>{node.protocol === 'vless_reality' ? <>{t.inbounds.reality}
+              <div className="break-all text-xs text-muted-foreground" aria-label={t.inbounds.target}>{node.options.server_name}</div>
+            </> : t.inbounds.hysteria2}</td>
             <td className="whitespace-nowrap tabular-nums">{node.port} / {node.protocol === 'vless_reality' ? 'TCP' : 'UDP'}</td>
             <td><InboundExits node={node} /></td>
             <td><Badge variant={node.enabled ? 'default' : 'outline'}>{node.enabled ? t.common.enabled : t.common.disabled}</Badge>

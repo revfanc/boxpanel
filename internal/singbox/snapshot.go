@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -140,7 +141,10 @@ func planFor(s confgen.Snapshot) (firewall.Plan, error) {
 				p.Hops = append(p.Hops, firewall.Hop{Start: h.Start, End: h.End, Port: in.Port})
 			}
 		}
-		p.Ports = append(p.Ports, firewall.Port{Port: in.Port, Proto: proto})
+		port := firewall.Port{Port: in.Port, Proto: proto}
+		if !slices.Contains(p.Ports, port) {
+			p.Ports = append(p.Ports, port)
+		}
 	}
 	for _, in := range s.Exit.Incoming {
 		p.ExitPorts = append(p.ExitPorts, firewall.ExitPort{LinkID: in.ID, Port: in.Port, Source: in.Source})
@@ -224,6 +228,10 @@ func (m *Manager) runtimeOptions(ctx context.Context, tx *sql.Tx, s confgen.Snap
 		return opts, err
 	}
 	opts.ClashAPIPort, opts.ClashAPISecret = port, secret
+	opts.RealityPorts, err = sharedRealityBackends(ctx, tx, s, port)
+	if err != nil {
+		return opts, err
+	}
 	// Validate all input before creating any certificates.
 	for _, in := range s.Inbounds {
 		if in.Enabled && in.Protocol == "hysteria2" {

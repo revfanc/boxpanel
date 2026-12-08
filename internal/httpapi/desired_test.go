@@ -118,7 +118,7 @@ func TestRemoteDesiredStateLifecycle(t *testing.T) {
 	localCalls, localPorts := f.apply.calls, portInspections
 	otherGen = generation(other.Master.ServerID)
 	edgeGen = generation(edge.Master.ServerID)
-	f.call(t, "POST", "inbounds/suggest", `{"server_id":2,"protocol":"vless_reality"}`, 200)
+	f.call(t, "POST", "inbounds/suggest", `{"server_id":2,"protocol":"hysteria2"}`, 200)
 	f.call(t, "POST", "inbounds", `{"server_id":2,"protocol":"vless_reality","port":2053,"options":{"server_name":"www.example.com","private_key":"forbidden"}}`, 400)
 	r := decodeResult[inboundRecord](t, f.call(t, "POST", "inbounds",
 		`{"server_id":2,"protocol":"vless_reality","port":2053,"options":{"server_name":"www.example.com"}}`, 201))
@@ -223,6 +223,34 @@ func TestRemoteDesiredStateLifecycle(t *testing.T) {
 	}
 	if strings.Contains(links, private) || strings.Contains(f.logs.String(), private) || strings.Contains(f.logs.String(), want.Users[0].Password) {
 		t.Fatal("node private key or connection credentials leaked")
+	}
+
+	// Upgrade, sync a second logical inbound and restore the original listener.
+	{
+		second := decodeResult[inboundRecord](t, f.call(t, "POST", "inbounds",
+			`{"server_id":2,"protocol":"vless_reality","port":2053,"options":{"server_name":"second.example"}}`, 201))
+		older := beat
+		older.Protocol = agent.SharedRealityProtocol - 1
+		if err := client.Heartbeat(ctx, edge.Master.ServerID, edge.Key, older); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Desired(ctx, edge.Master.ServerID, edge.Key); !errors.Is(err, agent.ErrAgentUpgradeRequired) {
+			t.Fatal("older node received the shared listener", err)
+		}
+		sync()
+		key := material(f.conn, "$.public_key", second.ID)
+		backends, err := db.GetSetting(ctx, edge.Reader, db.RealityLoopbackPorts)
+		if err != nil || len(backends) != 2 || backends[r.Tag] == backends[second.Tag] ||
+			key == "" || key == public || material(edge.Reader, "$.public_key", second.ID) != key ||
+			material(f.conn, "$.private_key", second.ID) != "" || material(edge.Reader, "$.private_key", r.ID) != private ||
+			len(fw.plan.Ports) != 2 || load() != 4 || !bytes.Equal(read(f.config), localBytes) {
+			t.Fatal("remote shared listener, key publication or subscription incorrect", err)
+		}
+		f.call(t, "DELETE", fmt.Sprintf("inbounds/%d", second.ID), "", 204)
+		sync()
+		if load() != 3 || !bytes.Equal(read(nodeConfig), nodeBytes) {
+			t.Fatal("removing a shared inbound changed the surviving node configuration")
+		}
 	}
 
 	checks, restarts, firewallCalls := runner.checks, runner.restarts, fw.calls

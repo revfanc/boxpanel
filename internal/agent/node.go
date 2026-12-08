@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/reality"
 	"github.com/revfanc/boxpanel/internal/singbox"
 	"github.com/revfanc/boxpanel/internal/sysinfo"
 	"github.com/revfanc/boxpanel/internal/traffic"
@@ -22,14 +23,15 @@ type NodeManager interface {
 }
 
 type Node struct {
-	Reader     *sql.DB
-	Writer     *sql.DB
-	Master     db.AgentConnection
-	Key        ed25519.PrivateKey
-	Client     *Client
-	Manager    NodeManager
-	Accounting *traffic.Collector
-	Logger     *slog.Logger
+	RealityProbe reality.Probe
+	Reader       *sql.DB
+	Writer       *sql.DB
+	Master       db.AgentConnection
+	Key          ed25519.PrivateKey
+	Client       *Client
+	Manager      NodeManager
+	Accounting   *traffic.Collector
+	Logger       *slog.Logger
 	// Upgrade, when set, sees every heartbeat reply and may start an
 	// automatic upgrade; it must return quickly and never stop the sync.
 	Upgrade func(context.Context, HeartbeatReply)
@@ -78,6 +80,9 @@ func (n *Node) Sync(ctx context.Context, beat Heartbeat, coreActive func() bool)
 	n.syncLogs(ctx, reply)
 	if reply.ReadOnly {
 		return nil
+	}
+	if reply.Protocol >= RealityProbeProtocol {
+		n.probeReality(ctx, reply.RealityRequest)
 	}
 	if n.Upgrade != nil {
 		// Before the protocol checks: an upgrade is how an outdated node recovers.

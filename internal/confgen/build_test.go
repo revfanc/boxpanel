@@ -65,6 +65,19 @@ func TestServerGolden(t *testing.T) {
 		change func(*Snapshot, *Options)
 	}
 	cases := []goldenCase{
+		{"shared_reality", func(s *Snapshot, opts *Options) {
+			a := s.Inbounds[1]
+			b := a
+			b.ID, b.Tag = 4, "second-reality"
+			var r RealityOptions
+			if err := json.Unmarshal(b.Options, &r); err != nil {
+				t.Fatal(err)
+			}
+			r.ServerName, r.HandshakeServer = "another.example.org", "another.example.org"
+			b.Options = jsonOptions(t, r)
+			s.Inbounds = []Inbound{a, b}
+			opts.RealityPorts = map[string]int{a.Tag: 39100, b.Tag: 39101}
+		}},
 		{"vless_metered", func(s *Snapshot, o *Options) {
 			s.Inbounds = s.Inbounds[1:2]
 			o.RouteMeters = map[MeterKey]int64{}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -161,28 +160,18 @@ func (input inboundInput) patch(in *inboundRecord) error {
 	in.Options, err = mergeInboundOptions(in.Protocol, in.Options, input.Options)
 	return err
 }
-func (a *api) prepareInbound(ctx context.Context, protocol string, patch json.RawMessage, local bool) (json.RawMessage, error) {
-	if !local {
-		if err := rejectRemoteKeyOptions(patch); err != nil {
-			return nil, err
-		}
-	}
-	target := ""
+func prepareInbound(protocol string, patch json.RawMessage, server inboundServer, target string) (json.RawMessage, error) {
 	if protocol == "vless_reality" {
 		fields := optionFields(patch)
 		if raw, exists := fields["server_name"]; exists {
 			if json.Unmarshal(raw, &target) != nil || !reality.ValidServer(target) {
 				return nil, invalid("options.server_name", "请填写公网域名或 IP，不要包含 URL 路径或端口。")
 			}
-		} else if local {
-			targets := reality.Recommend(ctx, a.opts.RealityProbe)
-			if len(targets) == 0 {
-				return nil, conflict("reality_target_unavailable", "options.server_name", "没有检测到合适的 Reality 目标，请检查服务器网络，或手动填写并检测 server_name 后重试。")
-			}
-			target = targets[0].Server
+		} else if target == "" {
+			return nil, noUnusedRealityTarget(server)
 		}
 	}
-	defaults, err := defaultInboundOptions(protocol, target, local)
+	defaults, err := defaultInboundOptions(protocol, target, server.local)
 	if err != nil {
 		return nil, err
 	}
@@ -190,19 +179,20 @@ func (a *api) prepareInbound(ctx context.Context, protocol string, patch json.Ra
 }
 
 type inboundServer struct {
-	id     int64
-	local  bool
-	status string
+	protocol int
+	id       int64
+	local    bool
+	status   string
 }
 
 func lookupInboundServer(ctx context.Context, q rowReader, id *int64) (inboundServer, error) {
 	var s inboundServer
 	var err error
-	const query = "SELECT id,is_local,status FROM servers WHERE "
+	const query = "SELECT id,is_local,status,protocol FROM servers WHERE "
 	if id == nil {
-		err = q.QueryRowContext(ctx, query+"is_local=1").Scan(&s.id, &s.local, &s.status)
+		err = q.QueryRowContext(ctx, query+"is_local=1").Scan(&s.id, &s.local, &s.status, &s.protocol)
 	} else {
-		err = q.QueryRowContext(ctx, query+"id=?", *id).Scan(&s.id, &s.local, &s.status)
+		err = q.QueryRowContext(ctx, query+"id=?", *id).Scan(&s.id, &s.local, &s.status, &s.protocol)
 	}
 	if id != nil && errors.Is(err, sql.ErrNoRows) {
 		return s, unavailableServer()
@@ -298,14 +288,25 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
+	if !server.local {
+		if err := rejectRemoteKeyOptions(input.Options); err != nil {
+			a.resourceError(w, err)
+			return
+		}
+	}
 	if err := a.rejectCloudflareTarget(ctx, input.Options); err != nil {
 		a.resourceError(w, err)
 		return
 	}
-	options, err := a.prepareInbound(ctx, *input.Protocol, input.Options, server.local)
-	if err != nil {
-		a.resourceError(w, err)
-		return
+	_, hasName := optionFields(input.Options)["server_name"]
+	autoTarget := *input.Protocol == "vless_reality" && !hasName
+	var candidates []reality.Target
+	if autoTarget {
+		candidates, err = a.runSurvey(ctx, reader, server, reality.Survey{AllCandidates: true})
+		if err != nil {
+			a.resourceError(w, err)
+			return
+		}
 	}
 	var sockets map[sysinfo.Socket]bool
 	if server.local {
@@ -328,17 +329,29 @@ func (a *api) inboundCreate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		target := ""
+		if autoTarget {
+			// Re-evaluate occupancy inside the write transaction, including changes
+			// committed by another request while the VPS was probing.
+			if free := reservations.unusedTargets(candidates); len(free) != 0 {
+				target = free[0].Server
+			}
+		}
+		options, err := prepareInbound(*input.Protocol, input.Options, server, target)
+		if err != nil {
+			return err
+		}
 		in := inboundRecord{ServerID: server.id, Protocol: *input.Protocol, Enabled: true, Options: options, CreatedAt: time.Now().Unix()}
 		in.UpdatedAt = in.CreatedAt
 		if input.Port != nil {
 			in.Port = *input.Port
 		} else {
-			in.Port, err = reservations.suggest(in.Protocol)
+			in.Port, err = reservations.suggest(in.Protocol, options)
 			if err != nil {
 				return err
 			}
 		}
-		in.Tag = strings.ReplaceAll(in.Protocol, "_", "-") + fmt.Sprintf("-%d", in.Port)
+		in.Tag = reservations.defaultTag(in.Protocol, in.Port)
 		// Options have already been prepared outside the transaction.
 		patch := input
 		patch.Options = nil

@@ -1,5 +1,5 @@
 import { RoutingEditor } from './routing'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -28,6 +28,7 @@ type InboundFormProps = {
   suggestionError?: unknown
   suggestionHint?: string
   target?: Server
+  originalServer?: Server
 }
 // Only fields used by server generation/firewall affect the restart reminder.
 function appliedFields(values: Partial<InboundFormValues>) {
@@ -39,7 +40,7 @@ function appliedFields(values: Partial<InboundFormValues>) {
   ]
 }
 
-export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, initialTargets, suggestionError, suggestionHint, target }: InboundFormProps) {
+export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, initialTargets, suggestionError, suggestionHint, target, originalServer }: InboundFormProps) {
   const existing = source && 'id' in source ? source : undefined
   const form = useForm<InboundFormValues>({ resolver: zodResolver(inboundSchema), defaultValues: inboundDefaults(protocol, source) })
   const values = useWatch({ control: form.control })
@@ -51,15 +52,9 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
   const changesConfig = !!editedRoute || moving || !existing || JSON.stringify(appliedFields(values)) !== JSON.stringify(appliedFields(inboundDefaults(protocol, existing)))
   const errors = form.formState.errors
   const save = useOperation()
-  const recommend = useOperation()
-  const check = useOperation()
-  const [targets, setTargets] = useState<RealityTarget[] | null>(initialTargets ?? null)
-  const [checked, setChecked] = useState<{ target: RealityTarget; server: string; port: number } | null>(null)
   const client = useQueryClient()
   const navigate = useNavigate()
   const checkingServer = values.handshake_server || values.server_name || ''
-  const displayError = save.error ?? check.error ?? recommend.error ?? (recommend.success ? null : suggestionError)
-  const checkResult = checked?.server === checkingServer && checked.port === values.handshake_port ? checked.target : null
   return <Panel title={protocol === 'vless_reality' ? t.inbounds.reality : t.inbounds.hysteria2}>
     <form className="space-y-5" noValidate onSubmit={form.handleSubmit((data) => {
       onBusy?.(true)
@@ -70,24 +65,21 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
     })}>
       <fieldset disabled={save.pending} className="min-w-0 space-y-5">
         <Field label={t.inbounds.name} {...form.register('remark')} error={errors.remark?.message} />
-        <Field label={t.inbounds.port} type="number" placeholder={existing ? undefined : t.inbounds.suggestHint} {...form.register('port', { setValueAs: (value: string) => value === '' ? undefined : Number(value) })} error={errors.port?.message} />
+        <Field label={t.inbounds.port} hint={protocol === 'vless_reality' ? t.inbounds.sharedRealityPort : undefined} type="number" placeholder={existing ? undefined : t.inbounds.suggestHint} {...form.register('port', { setValueAs: (value: string) => value === '' ? undefined : Number(value) })} error={errors.port?.message} />
         {protocol === 'vless_reality' ? <>
           <Field label={t.inbounds.target} {...form.register('server_name', { onChange: (event: { target: { value: string } }) => {
             // Keep a new node's default handshake in sync until explicitly customized.
             const old = form.getValues('handshake_server')
             if (!existing && (!old || old === values.server_name)) form.setValue('handshake_server', event.target.value)
           } })} error={errors.server_name?.message} hint={remote ? undefined : t.inbounds.manualHint} />
-          {!remote && <><div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" disabled={recommend.pending} onClick={() => { void recommend.run(() => api<{ targets: RealityTarget[] }>('/reality/recommend'), (result) => setTargets(result.targets)) }}>{recommend.pending ? t.inbounds.recommending : t.inbounds.recommend}</Button>
-            <Button type="button" variant="outline" disabled={check.pending || !checkingServer} onClick={() => {
-              const server = checkingServer, port = form.getValues('handshake_port')
-              void check.run(() => api<RealityTarget>('/reality/check', { method: 'POST', body: { server, port } }), (target) => setChecked({ target, server, port }))
-            }}>{check.pending ? t.inbounds.checking : t.inbounds.check}</Button>
-          </div>
-          {targets?.length === 0 && ((!suggestionHint && !suggestionError) || recommend.success) && <Empty>{t.inbounds.noTargets}</Empty>}
-          {targets && targets.length > 0 && <div className="flex flex-wrap gap-2">{targets.map((target) => <Button key={target.server} type="button" variant="outline" className="h-auto max-w-full whitespace-normal text-left" onClick={() => { form.setValue('server_name', target.server, { shouldDirty: true, shouldValidate: true }); form.setValue('handshake_server', target.server, { shouldDirty: true }); form.setValue('handshake_port', 443) }}>{target.server} · {target.latency_ms} ms</Button>)}</div>}
-          {checkResult && <Notice>{checkResult.ok ? `${t.inbounds.checkOK} · ${checkResult.latency_ms} ms` : checkResult.hint || t.inbounds.checkFailed}</Notice>}
-          </>}
+          <RealityProbes key={routingServer ?? 'local'} serverID={routingServer} unused={!existing} server={checkingServer}
+            port={values.handshake_port ?? 443} target={target ?? originalServer} remote={remote} initialTargets={initialTargets}
+            suggestionError={suggestionError} suggestionHint={suggestionHint} showSuggestion={!save.error}
+            onSelect={(name) => {
+              form.setValue('server_name', name, { shouldDirty: true, shouldValidate: true })
+              form.setValue('handshake_server', name, { shouldDirty: true })
+              form.setValue('handshake_port', 443)
+            }} />
         </> : <Field label={t.inbounds.sni} {...form.register('sni')} error={errors.sni?.message} />}
         <details className="rounded-lg border p-4" open={Object.keys(errors).some((key) => !['remark', 'port', 'server_name', 'sni'].includes(key)) || undefined}>
           <summary className="cursor-pointer text-sm font-medium">{t.common.advanced}</summary>
@@ -116,20 +108,80 @@ export function InboundForm({ protocol, source, onSaved, onBusy, submitLabel, in
         {changesConfig && <p className="text-sm text-muted-foreground">{remote ? t.inbounds.remoteApply : t.common.applyHint}</p>}
         <Submit pending={save.pending} label={submitLabel ?? (existing ? t.common.save : t.common.create)} />
       </fieldset>
-      {displayError != null ? <ErrorNotice error={displayError} /> : !recommend.success && suggestionHint && <Notice>{suggestionHint}</Notice>}
+      {save.error != null ? <ErrorNotice error={save.error} /> : protocol !== 'vless_reality' && suggestionError != null && <ErrorNotice error={suggestionError} />}
     </form>
   </Panel>
 }
 
-export function SuggestedForm({ protocol, autoRecommend = false, ...props }: Omit<InboundFormProps, 'source'> & { autoRecommend?: boolean }) {
-  const server_id = props.target?.id
-  const suggestion = useQuery({ queryKey: ['inbound-suggest', protocol, server_id], queryFn: ({ signal }) => api<InboundSuggestion>('/inbounds/suggest', { method: 'POST', body: { protocol, server_id }, signal }), retry: false, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false })
-  const targets = useQuery({ queryKey: ['reality', 'recommend'], queryFn: ({ signal }) => api<{ targets: RealityTarget[] }>('/reality/recommend', { signal }), enabled: autoRecommend && protocol === 'vless_reality', retry: false, refetchOnWindowFocus: false })
+function recommendPath(id: number | undefined, facility: string, unused: boolean): `/${string}` {
+  const query = new URLSearchParams()
+  if (id !== undefined) query.set('server_id', String(id))
+  for (const domain of facility.split(/[\s,，]+/).filter(Boolean)) query.append('facility', domain)
+  if (unused) query.set('unused', '1')
+  return query.size ? `/reality/recommend?${query}` : '/reality/recommend'
+}
+
+function RealityProbes({ serverID, unused, server, port, target, remote, initialTargets, suggestionError, suggestionHint, showSuggestion, onSelect }: {
+  serverID?: number; unused: boolean; server: string; port: number; target?: Server; remote: boolean
+  initialTargets?: RealityTarget[]; suggestionError?: unknown; suggestionHint?: string; showSuggestion: boolean
+  onSelect: (server: string) => void
+}) {
+  const activeRequest = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => activeRequest.current?.abort(), [])
+  function startRequest() {
+    const controller = new AbortController()
+    activeRequest.current = controller
+    return controller.signal
+  }
+  const recommend = useOperation()
+  const check = useOperation()
+  const [facility, setFacility] = useState('')
+  const [targets, setTargets] = useState(initialTargets)
+  const [checked, setChecked] = useState<{ result: RealityTarget; port: number }>()
+  const result = checked?.result.server === server && checked.port === port ? checked.result : undefined
+  const unavailable = remote && target && (target.status === 'offline' ? t.inbounds.probeOffline
+    : (target.protocol ?? 0) < 10 ? t.inbounds.probeUpgrade : undefined)
+  const error = check.error ?? recommend.error ?? (showSuggestion && !recommend.success ? suggestionError : undefined)
   return <>
-    {suggestion.isPending || (autoRecommend && protocol === 'vless_reality' && targets.isPending) ? <Loading label={t.inbounds.suggesting} /> : <>
-      <InboundForm protocol={protocol} source={suggestion.data} initialTargets={targets.data?.targets} suggestionError={suggestion.error} suggestionHint={suggestion.data?.hint} {...props} />
+    {unavailable ? <Notice>{unavailable}</Notice> : <>
+      <Field label={t.inbounds.facilityNames} hint={t.inbounds.facilityHint} value={facility} maxLength={3072}
+        onChange={(event) => setFacility(event.target.value)} />
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={recommend.pending || check.pending} onClick={() => {
+          setTargets(undefined)
+          void recommend.run(() => api<{ targets: RealityTarget[] }>(recommendPath(serverID, facility, unused), { signal: startRequest() }), (response) => {
+            setTargets(response.targets)
+            const first = response.targets[0]
+            if (unused && first) onSelect(first.server)
+          })
+        }}>{recommend.pending ? t.inbounds.recommending : t.inbounds.recommend}</Button>
+        <Button type="button" variant="outline" disabled={recommend.pending || check.pending || !server} onClick={() => {
+          setChecked(undefined)
+          void check.run(() => api<RealityTarget>('/reality/check', { method: 'POST', signal: startRequest(), body: { server_id: serverID, server, port } }),
+            (result) => setChecked({ result, port }))
+        }}>{check.pending ? t.inbounds.checking : t.inbounds.check}</Button>
+      </div>
+      {(recommend.pending || check.pending) && remote && <Notice>{t.inbounds.probeWaiting}</Notice>}
+      {targets?.length === 0 && ((!suggestionHint && !suggestionError) || recommend.success) && <Empty>{t.inbounds.noTargets}</Empty>}
+      {!!targets?.length && <div className="flex flex-wrap gap-2">{targets.map((item) =>
+        <Button key={item.server} type="button" variant="outline" className="h-auto max-w-full flex-col items-start gap-0.5 whitespace-normal text-left" onClick={() => onSelect(item.server)}>
+          <span>{item.server} · {item.locality && `${t.inbounds.locality[item.locality]} · `}{item.latency_ms} ms</span>
+          {item.ip && <span className="break-all font-mono text-xs text-muted-foreground">{item.ip}</span>}
+        </Button>
+      )}</div>}
+      {result && <Notice>{result.ok ? `${t.inbounds.checkOK} · ${result.latency_ms} ms` : result.hint || t.inbounds.checkFailed}</Notice>}
     </>}
+    {error != null ? <ErrorNotice error={error} /> : showSuggestion && !recommend.success && suggestionHint && <Notice>{suggestionHint}</Notice>}
   </>
+}
+
+export function SuggestedForm({ protocol, ...props }: Omit<InboundFormProps, 'source'>) {
+  const server_id = props.target?.id
+  const suggestion = useQuery({ queryKey: ['inbound-suggest', protocol, server_id], queryFn: ({ signal }) => api<InboundSuggestion>('/inbounds/suggest', { method: 'POST', body: { protocol, server_id, include_targets: protocol === 'vless_reality' }, signal }), retry: false, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false })
+  if (suggestion.isPending) return <Loading label={t.inbounds.suggesting} />
+  const data = suggestion.data
+  return <InboundForm protocol={protocol} source={data} initialTargets={data?.protocol === 'vless_reality' ? data.targets : undefined}
+    suggestionError={suggestion.error} suggestionHint={data?.hint} {...props} />
 }
 function ServerSelect({ servers, selected, onChange }: { servers: Server[]; selected?: number | null; onChange: (server: Server) => void }) {
   const id = useId()
@@ -195,7 +247,7 @@ function EditableInbound({ inbound, returnTo }: { inbound: Inbound; returnTo: st
   return <>
     {servers.isError && <ErrorNotice error={servers.error} retry={() => { void servers.refetch() }} />}
     {servers.data && <ServerSelect servers={servers.data} selected={target?.id ?? inbound.server_id} onChange={setTarget} />}
-    <InboundForm protocol={inbound.protocol} source={inbound} target={target}
+    <InboundForm protocol={inbound.protocol} source={inbound} target={target} originalServer={servers.data?.find((row) => row.id === inbound.server_id)}
       onSaved={() => navigate(returnTo)} />
   </>
 }
