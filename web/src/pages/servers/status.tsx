@@ -101,20 +101,22 @@ function ServerKernel({ server, status }: { server: Server; status: ServerStatus
     </div>
     {core && core.running && <p className="text-sm text-muted-foreground">{t.dashboard.kernelUptime} · {duration(core.uptime)}</p>}
     {status.metrics?.supported && <p className="text-sm text-muted-foreground">{t.dashboard.uptime} · {duration(status.metrics.uptime)}</p>}
-    <CoreUpgrade key={server.id} status={status} />
-    {canRestart && <Confirm open={confirm} onOpenChange={(open) => { operation.reset(); setConfirm(open) }}
-      title={t.servers.restart} description={t.servers.restartHint} pending={operation.pending} error={operation.error}
-      trigger={<Button variant="outline" disabled={restart?.status === 'pending'}>{t.servers.restart}</Button>}
-      onConfirm={() => { void operation.run(() => api<RestartState | void>(`/servers/${server.id}/restart`, { method: 'POST' }), async (queued) => {
-        const statusKey = serverStatusQuery(server.id).queryKey
-        await client.cancelQueries({ queryKey: statusKey, exact: true })
-        if (queued) client.setQueryData(statusKey, (current) => current && ({ ...current, restart: queued }))
-        setConfirm(false)
-        await Promise.all([
-          client.invalidateQueries({ queryKey: statusKey, exact: true }),
-          client.invalidateQueries({ queryKey: queryKeys.overview }),
-        ])
-      }) }} />}
+    <div className="flex flex-wrap items-start gap-2 empty:hidden [&>:not(button)]:basis-full">
+      <CoreUpgrade key={server.id} status={status} />
+      {canRestart && <Confirm open={confirm} onOpenChange={(open) => { operation.reset(); setConfirm(open) }}
+        title={t.servers.restart} description={t.servers.restartHint} pending={operation.pending} error={operation.error}
+        trigger={<Button variant="outline" disabled={restart?.status === 'pending'}>{t.servers.restart}</Button>}
+        onConfirm={() => { void operation.run(() => api<RestartState | void>(`/servers/${server.id}/restart`, { method: 'POST' }), async (queued) => {
+          const statusKey = serverStatusQuery(server.id).queryKey
+          await client.cancelQueries({ queryKey: statusKey, exact: true })
+          if (queued) client.setQueryData(statusKey, (current) => current && ({ ...current, restart: queued }))
+          setConfirm(false)
+          await Promise.all([
+            client.invalidateQueries({ queryKey: statusKey, exact: true }),
+            client.invalidateQueries({ queryKey: queryKeys.overview }),
+          ])
+        }) }} />}
+    </div>
     {restart?.status === 'pending' && <Notice>{t.servers.restartPending}</Notice>}
     {(restart?.status === 'succeeded' || server.is_local && operation.success) && <Notice>{t.servers.restarted}</Notice>}
     {restart?.status === 'failed' && <Notice>{restart.error === 'interrupted' ? t.servers.restartInterrupted
