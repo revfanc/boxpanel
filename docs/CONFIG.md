@@ -691,6 +691,8 @@ IP 分流使用 RIPE RIS 观察到的 BGP 起源前缀。Netflix 使用 Open Con
 
 入口按「入口、出口、配置修订」保存能力。HTTP/HTTPS 的 CONNECT 只转发 TCP。SOCKS5 和托管 Shadowsocks 出口通常每 90 秒探测一次，每轮轮询最多八条路径。探测经同一出站参数向 Cloudflare、Google 的 STUN 服务依次尝试 UDP Binding，收到有效应答即成功。TCP 沿用每 30 秒的 HTTPS 探测。两个协议独立累计，连续两轮失败才调整对应路由，一轮成功即可恢复。探测始终经过原出口，故障回退后仍能发现恢复。UDP 超过 5 分钟无新样本时面板显示待确认。[锁定版本的 STUN 实现](https://github.com/SagerNet/sing-box/blob/v1.14.4/common/stun/stun.go)
 
+入口为每个出口修订保留一个本地规则集，匹配当下故障的 TCP、UDP。主配置预先生成出口、阻断或回退分支，回退直连与原出口分别计量。探测确认状态变化时，用已安装的内核校验候选规则集，原子替换后由运行中的内核热加载。新连接按更新后的策略处理。入口通过本机 Clash API 按出口修订、出站和协议逐条关闭仍在使用失效路径的连接，后续探测轮次会重试。其他入站、同入站的直连分流及健康协议可维持已建立的连接。入口启动时从 SQLite 恢复已提交状态；编辑入站、更换出口参数等配置变更仍走完整 Apply。[sing-box 1.14.4 本地规则集](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/rule-set/index.md#path)
+
 入口保留规则顺序、用户计量和回退直连的私网保护。仅一种协议探测失败时，按入站配置阻断该协议或将它回退直连，健康协议继续使用原出口。HTTP/HTTPS 正常时，命中它的 UDP 直接拒绝；只有确认链路故障且显式允许回退时才使用直连。应用程序是否改用 TCP 由其自身决定。
 
 主控的「测试连接」使用草稿参数，分别检查 HTTPS 出口 IP 和 SOCKS5 UDP 往返。主控与各入口的网络位置可能不同，路由和订阅使用入口报告。

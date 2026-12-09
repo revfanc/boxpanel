@@ -77,6 +77,15 @@ func (r *applyRunner) Run(ctx context.Context, name string, args ...string) ([]b
 		}
 		return nil, nil
 	}
+	if len(args) > 0 && args[0] == "rule-set" {
+		if r.checkFail {
+			return nil, errors.New("rule set failed validation")
+		}
+		if r.realCheck {
+			return (host.Native{}).Run(ctx, name, args...)
+		}
+		return nil, nil
+	}
 	if name == "journalctl" {
 		return []byte("bind failed\nalice-password-secret\npassword=deleted-password\n"), nil
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/db"
+	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/firewall"
 	"github.com/revfanc/boxpanel/internal/host"
 )
@@ -184,7 +185,11 @@ type pendingApply struct {
 	Next      firewall.Plan `json:"next"`
 }
 
-func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
+func (m *Manager) Apply(ctx context.Context, mutate Mutation) error {
+	return m.apply(ctx, mutate, nil)
+}
+
+func (m *Manager) apply(ctx context.Context, mutate Mutation, probeTarget *exitlink.Instance) (result error) {
 	// Queueing, flock and work share one deadline; recovery retains an independent
 	// bounded deadline even when the request is cancelled. Never detach a write.
 	recoveryBase, stopRecovery := context.WithTimeout(context.WithoutCancel(ctx), m.applyTimeout+m.recoveryTimeout)
@@ -216,8 +221,10 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 		return fmt.Errorf("lock config apply: %w", err)
 	}
 	defer unlock()
-	if err := m.recoverCoreUpgrade(recoveryBase); err != nil {
-		return fmt.Errorf("recover interrupted core upgrade: %w", err)
+	if probeTarget == nil {
+		if err := m.recoverCoreUpgrade(recoveryBase); err != nil {
+			return fmt.Errorf("recover interrupted core upgrade: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -241,10 +248,18 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 			result = &ApplyError{Code: "singbox_rollback_failed", RollbackFailed: true, DatabaseUncertain: true, cause: errors.Join(result, e)}
 		}
 	}()
+	if probeTarget != nil {
+		// Recovery of interrupted service operations belongs to startup or a
+		// full apply. Never restart a shared core from the health monitor.
+		if _, err := m.files.ReadFile(m.config + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("apply exit probe: resolve pending core operation before retrying")
+		}
+		return m.switchExitHealth(ctx, recoveryBase, connection, tx, *probeTarget, mutate)
+	}
 	if err := m.recoverPending(recoveryBase, tx); err != nil {
 		return err
 	}
-	_, oldSecrets, err := snapshot(ctx, tx)
+	before, oldSecrets, err := snapshot(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -278,8 +293,9 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 		}
 	}
 	if opts.UserRoutingMarks && len(desired.Ports) > 0 {
+		opts.ExitHealthDir = m.config + ".exit-health"
 		opts.RouteMeters = map[confgen.MeterKey]int64{}
-		for _, key := range confgen.MeterKeys(current, opts.Now.Unix()) {
+		for _, key := range confgen.MeterKeys(current, opts) {
 			var id int64
 			err := tx.QueryRowContext(ctx, "SELECT id FROM route_meters WHERE inbound_id=? AND inbound_tag=? AND user_id=? AND target=?", key.InboundID, key.Tag, key.UserID, key.Target).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -300,6 +316,19 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 	config, err := confgen.Build(current, opts)
 	if err != nil {
 		return &ApplyError{Code: "singbox_check_failed", cause: err}
+	}
+	// Roll back watched data as well if a full configuration change fails.
+	if len(current.Exit.Targets) > 0 {
+		defer func() {
+			if result != nil {
+				if restoreErr := m.prepareExitHealth(recoveryBase, before); restoreErr != nil {
+					result = &ApplyError{Code: "singbox_rollback_failed", RollbackFailed: true, cause: errors.Join(result, restoreErr)}
+				}
+			}
+		}()
+		if err := m.prepareExitHealth(ctx, current); err != nil {
+			return fmt.Errorf("prepare exit health rules: %w", err)
+		}
 	}
 	oldConfig, err := m.files.ReadFile(m.config)
 	hadConfig := err == nil
@@ -410,7 +439,9 @@ func (m *Manager) Apply(ctx context.Context, mutate Mutation) (result error) {
 	}
 	// A committed generation makes this journal harmless if deletion fails.
 	// The next apply removes it without restoring a committed configuration.
-	_ = m.removePending()
+	if m.removePending() == nil {
+		m.pruneExitHealth(oldConfig, current.Exit)
+	}
 	return nil
 }
 

@@ -68,7 +68,7 @@ func TestServerGolden(t *testing.T) {
 		{"inbound_access", func(s *Snapshot, o *Options) {
 			s.InboundGrants = map[int64][]int64{s.Users[0].ID: {1}, s.Users[1].ID: {2}}
 			o.RouteMeters = map[MeterKey]int64{}
-			for i, k := range MeterKeys(*s, o.Now.Unix()) {
+			for i, k := range MeterKeys(*s, *o) {
 				o.RouteMeters[k] = int64(i + 1)
 			}
 			if len(o.RouteMeters) != 2 {
@@ -91,7 +91,7 @@ func TestServerGolden(t *testing.T) {
 		{"vless_metered", func(s *Snapshot, o *Options) {
 			s.Inbounds = s.Inbounds[1:2]
 			o.RouteMeters = map[MeterKey]int64{}
-			for _, key := range MeterKeys(*s, o.Now.Unix()) {
+			for _, key := range MeterKeys(*s, *o) {
 				o.RouteMeters[key] = key.UserID
 			}
 		}},
@@ -118,7 +118,7 @@ func TestServerGolden(t *testing.T) {
 			rules := []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"media.example.org"}}, Target: "p:5"}}
 			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: {Default: "s:5", Rules: rules, Failure: exitlink.Block}, 2: {Default: "s:5", Rules: rules, Failure: exitlink.Fallback}}
 			o.RouteMeters = map[MeterKey]int64{}
-			for i, k := range MeterKeys(*s, o.Now.Unix()) {
+			for i, k := range MeterKeys(*s, *o) {
 				if k.Target != "p:5" && !(k.InboundID == 2 && k.Target == "fallback/s:5") {
 					t.Fatalf("unexpected unavailable target meter %+v", k)
 				}
@@ -136,7 +136,7 @@ func TestServerGolden(t *testing.T) {
 		}},
 		{"no_inbounds", func(s *Snapshot, _ *Options) { s.Inbounds = nil }},
 	}
-	for _, name := range []string{"managed_route", "ordered_routes", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "udp_fallback_metered", "tcp_down_split", "route_meters"} {
+	for _, name := range []string{"managed_route", "ordered_routes", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "udp_fallback_metered", "tcp_down_split", "route_meters", "live_exit_health"} {
 		cases = append(cases, goldenCase{name, func(s *Snapshot, o *Options) {
 			s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
 			hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:32", Version: 1}, Kind: "server", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32))}
@@ -171,9 +171,14 @@ func TestServerGolden(t *testing.T) {
 				p.Default = ext.Target
 			}
 			s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: p}
-			if name == "route_meters" || name == "udp_fallback_metered" {
+			if name == "live_exit_health" {
+				o.ExitHealthDir = "/etc/boxpanel/exit-health"
+				p.Failure = exitlink.Fallback
+				s.Exit.Routes[1] = p
+			}
+			if name == "route_meters" || name == "udp_fallback_metered" || name == "live_exit_health" {
 				o.RouteMeters = map[MeterKey]int64{}
-				for i, k := range MeterKeys(*s, o.Now.Unix()) {
+				for i, k := range MeterKeys(*s, *o) {
 					o.RouteMeters[k] = int64(i + 1)
 				}
 				if name == "udp_fallback_metered" && len(o.RouteMeters) != 2 {

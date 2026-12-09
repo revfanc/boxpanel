@@ -27,6 +27,8 @@ type ExitMonitor struct {
 	Writer, Reader *sql.DB
 	Manager        interface {
 		Apply(context.Context, singbox.Mutation) error
+		ApplyExitProbe(context.Context, exitlink.Instance, singbox.Mutation) error
+		CloseStaleExitConnections(context.Context, int, string, exitlink.Configuration) error
 	}
 	DetectIP        sysinfo.IPProbe
 	ManageAddresses bool
@@ -136,6 +138,11 @@ func (m *ExitMonitor) checkLink(ctx context.Context) error {
 		wg.Go(func() { results[i] = m.checkOutbound(ctx, port, secret, out, udpBatch[i]) })
 	}
 	wg.Wait()
+	// Include late connections and retry any failed per-connection closes
+	// even when this round does not change the committed routing decision.
+	if m.Manager != nil {
+		results = append(results, m.Manager.CloseStaleExitConnections(ctx, port, secret, config))
+	}
 	return errors.Join(results...)
 }
 
@@ -228,7 +235,7 @@ func (m ExitMonitor) checkOutbound(ctx context.Context, port int, secret string,
 		if udpChanged {
 			applied.UDP.PolicyDown = udp == exitlink.Unavailable
 		}
-		err = m.Manager.Apply(ctx, update(applied))
+		err = m.Manager.ApplyExitProbe(ctx, out, update(applied))
 		if err != nil && !errors.Is(err, errObsoleteExitProbe) {
 			// Report the observed outage even when the core rejects the route
 			// change. Leave the previous policy effective and retry next tick.

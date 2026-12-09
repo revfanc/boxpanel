@@ -56,6 +56,7 @@ func (s Snapshot) allowsInbound(userID, inboundID int64) bool {
 // Options supplies stable runtime inputs. Build never invents paths, secrets,
 // ports or a clock, and never reads certificates. File checks belong to apply.
 type Options struct {
+	ExitHealthDir    string         // runtime rule sets used by metered entry routes
 	RealityPorts     map[string]int // private loopback ports for shared Reality listeners, keyed by inbound tag
 	RouteMeters      map[MeterKey]int64
 	UserRoutingMarks bool // Linux production only; fixed per-user socket marks

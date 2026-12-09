@@ -99,14 +99,15 @@ type outboundConfig struct {
 	ConnectTimeout string     `json:"connect_timeout,omitempty"`
 }
 
-type inlineRuleSet struct {
+type ruleSetConfig struct {
+	Path  string                      `json:"path,omitempty"`
 	Type  string                      `json:"type"`
 	Tag   string                      `json:"tag"`
-	Rules []exitlink.DestinationRules `json:"rules"`
+	Rules []exitlink.DestinationRules `json:"rules,omitempty"`
 }
 
 type routeConfig struct {
-	RuleSet               []inlineRuleSet `json:"rule_set,omitempty"`
+	RuleSet               []ruleSetConfig `json:"rule_set,omitempty"`
 	Rules                 []routeRule     `json:"rules"`
 	Final                 string          `json:"final"`
 	DefaultDomainResolver string          `json:"default_domain_resolver"`

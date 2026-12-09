@@ -68,7 +68,7 @@ func TestTrafficLoopback(t *testing.T) {
 		f.snapshot.Probes = map[exitlink.Target]exitlink.Probe{revision.Target: {Target: revision.Target, Version: 1, Available: &down, PolicyDown: true}}
 		f.options.RouteMeters = map[confgen.MeterKey]int64{}
 		plan := firewall.Plan{TrafficUsers: []int64{1}}
-		for _, k := range confgen.MeterKeys(f.snapshot, f.options.Now.Unix()) {
+		for _, k := range confgen.MeterKeys(f.snapshot, f.options) {
 			if (k.InboundID == 1 && k.Target != "direct") || (k.InboundID == 2 && k.Target != "fallback/p:1") {
 				t.Fatal("incorrect route outcome", k)
 			}

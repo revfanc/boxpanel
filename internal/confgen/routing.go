@@ -108,7 +108,7 @@ func inboundDestination(cfg *config, s Snapshot, match exitlink.Rules, loaded ma
 			if len(rules.Domains)+len(rules.Suffixes) == 0 || len(rules.Prefixes) == 0 {
 				return routeRule{}, fmt.Errorf("incomplete %s destination rules", name)
 			}
-			cfg.Route.RuleSet = append(cfg.Route.RuleSet, inlineRuleSet{Type: "inline", Tag: tag, Rules: []exitlink.DestinationRules{rules}})
+			cfg.Route.RuleSet = append(cfg.Route.RuleSet, ruleSetConfig{Type: "inline", Tag: tag, Rules: []exitlink.DestinationRules{rules}})
 			loaded[name] = true
 		}
 		items = append(items, routeRule{RuleSet: []string{tag}})

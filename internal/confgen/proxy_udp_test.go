@@ -59,7 +59,7 @@ func buildWithExit(t *testing.T, target exitlink.Instance, metered bool) []route
 	snapshot.Exit.Routes = map[int64]exitlink.RoutePolicy{1: {Default: target.Target}}
 	if metered {
 		opts.RouteMeters = map[MeterKey]int64{}
-		for _, key := range MeterKeys(snapshot, opts.Now.Unix()) {
+		for _, key := range MeterKeys(snapshot, opts) {
 			opts.RouteMeters[key] = key.UserID
 		}
 	}
