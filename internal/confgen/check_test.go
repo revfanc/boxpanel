@@ -57,7 +57,13 @@ func checkGolden(t *testing.T, golden []byte) {
 			t.Fatal(err)
 		}
 	}
-	// Check the actual golden bytes, replacing only deployment certificate paths.
+	// Supply deployment-local inputs in the isolated check directory.
+	if bytes.Contains(golden, []byte("/etc/boxpanel/exit-health/")) {
+		if err := os.WriteFile(filepath.Join(dir, "bp-down-p:71-3.json"), []byte(`{"version":3,"rules":[]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		golden = bytes.ReplaceAll(golden, []byte("/etc/boxpanel/exit-health/"), []byte(filepath.ToSlash(dir)+"/"))
+	}
 	for old, path := range map[string]string{"/etc/boxpanel/certs/hy2.crt": certPath, "/etc/boxpanel/certs/hy2.key": keyPath} {
 		from, _ := json.Marshal(old)
 		to, _ := json.Marshal(path)

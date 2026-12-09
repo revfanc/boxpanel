@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,8 @@ func TestExitLoopback(t *testing.T) {
 		udpDown             bool
 		reachable, rejected []string
 	}{
+		{name: "live_block", failure: exitlink.Block, reachable: []string{"all.test"}},
+		{name: "live_fallback", failure: exitlink.Fallback, reachable: []string{"all.test"}},
 		{name: "inbound", failure: exitlink.Block, reachable: []string{"all.test", "fallback.exit-path.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "split", failure: exitlink.Block,
 			reachable: []string{"chatgpt.com", "claude.ai", "ai.exit-path.test", "direct.test", "xyexit-path.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
@@ -75,6 +78,9 @@ func TestExitLoopback(t *testing.T) {
 				hop = exitlink.Instance{Kind: "socks5", Revision: key, External: &exitlink.ProxyEndpoint{Type: "socks5", Host: "proxy.test", Port: internal.port(), Username: "fixture", Password: password}}
 			}
 			policy := exitlink.RoutePolicy{Default: key.Target, Failure: tc.failure}
+			if strings.HasPrefix(tc.name, "live_") {
+				policy.Rules = []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"direct.test"}}, Target: exitlink.Direct}}
+			}
 			if tc.name == "split" || tc.name == "block" {
 				policy = exitlink.RoutePolicy{Default: exitlink.Direct, Failure: tc.failure, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Presets: []string{"ai", "streaming"}, DomainSuffixes: []string{"exit-path.test"}}, Target: key.Target}}}
 			}
@@ -102,6 +108,10 @@ func TestExitLoopback(t *testing.T) {
 			ai.Prefixes = []string{"203.0.113.42/32"}
 			streaming.Prefixes = []string{"203.0.113.43/32"}
 			f.snapshot.PresetRules = map[string]exitlink.DestinationRules{"ai": ai, "streaming": streaming}
+			var live *liveExitFixture
+			if strings.HasPrefix(tc.name, "live_") {
+				live = prepareLiveExit(t, binary, &f, hop)
+			}
 			entryJSON, err := confgen.Build(f.snapshot, f.options)
 			if err != nil {
 				t.Fatal(err)
@@ -113,6 +123,26 @@ func TestExitLoopback(t *testing.T) {
 				t.Fatal(err)
 			}
 			entry := exitLoopbackServer(t, entryJSON, entryHosts, port)
+			if live != nil {
+				// These loopback tests run unprivileged on both CI hosts.
+				for _, v := range entry["outbounds"].([]any) {
+					delete(v.(object), "routing_mark")
+				}
+				// Let only the fixture's target port through the metered local DNS guard.
+				for _, v := range entry["route"].(object)["rules"].([]any) {
+					r := v.(object)
+					if r["action"] != "reject" {
+						continue
+					}
+					parts, _ := r["rules"].([]any)
+					for _, part := range parts {
+						if part.(object)["ip_is_private"] == true {
+							r["rules"] = append(parts, object{"port": port, "invert": true})
+							break
+						}
+					}
+				}
+			}
 			exit := exitLoopbackServer(t, exitJSON, exitHosts, port)
 			if tc.name == "socks5" {
 				// The external provider uses the exit-side resolver and target ACL.
@@ -181,6 +211,9 @@ func TestExitLoopback(t *testing.T) {
 					t.Fatal("direct inbound could not reach its local answer", status, err)
 				}
 				requireRejectedGET(t, otherPort.address(), "all.test", port)
+			}
+			if live != nil {
+				live.check(t, binary, f, mixed.address(), port, tc.failure, func() { checkExitDatagram(t, relay.address(), targetUDP) })
 			}
 			exitCore.assertAlive(t)
 			entryCore.assertAlive(t)

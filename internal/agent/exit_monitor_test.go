@@ -37,6 +37,14 @@ func (a *exitMonitorApplier) Apply(ctx context.Context, mutation singbox.Mutatio
 	return (ExitMonitor{Writer: a.writer}).update(ctx, mutation)
 }
 
+func (a *exitMonitorApplier) ApplyExitProbe(ctx context.Context, _ exitlink.Instance, mutation singbox.Mutation) error {
+	return a.Apply(ctx, mutation)
+}
+
+func (a *exitMonitorApplier) CloseStaleExitConnections(context.Context, int, string, exitlink.Configuration) error {
+	return nil
+}
+
 func monitorDB(t *testing.T) *sql.DB {
 	t.Helper()
 	conn, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "exit.db"))

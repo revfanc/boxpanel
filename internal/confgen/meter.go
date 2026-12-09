@@ -1,6 +1,7 @@
 package confgen
 
 import (
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -16,9 +17,10 @@ type MeterKey struct {
 }
 
 type pathDecision struct {
-	target  string
-	out     *exitlink.Instance
-	network string
+	downRule string
+	target   string
+	out      *exitlink.Instance
+	network  string
 }
 
 // Emit a UDP-specific decision first only when it differs from TCP. The final
@@ -62,7 +64,38 @@ func decisions(s Snapshot, id exitlink.Target, failure string) []pathDecision {
 	return []pathDecision{udp, tcp}
 }
 
-func MeterKeys(s Snapshot, now int64) []MeterKey {
+// The down branch runs before the normal route. A local rule set matches
+// only the affected transports, independently for each target revision.
+func meteredDecisions(s Snapshot, id exitlink.Target, failure, healthDir string) []pathDecision {
+	if healthDir == "" {
+		return decisions(s, id, failure)
+	}
+	out := s.Exit.Instance(id)
+	if out == nil || out.Unavailable {
+		return decisions(s, id, failure)
+	}
+	down := pathDecision{downRule: ExitHealthTag(out.Revision)}
+	if failure == exitlink.Fallback {
+		down.target = "fallback/" + string(id)
+	}
+	s.Probes = nil
+	return append([]pathDecision{down}, decisions(s, id, failure)...)
+}
+
+func ExitHealthTag(rev exitlink.Revision) string {
+	return "bp-down-" + string(rev.Target) + "-" + strconv.FormatInt(rev.Version, 10)
+}
+
+// ExitMeterGroup identifies live connections using one side of a target's
+// failure policy. Direct and probe outbounds never belong to these groups.
+func ExitMeterGroup(rev exitlink.Revision, fallback bool) string {
+	if fallback {
+		return ExitHealthTag(rev) + "/fallback"
+	}
+	return ExitHealthTag(rev) + "/forward"
+}
+
+func MeterKeys(s Snapshot, opts Options) []MeterKey {
 	var keys []MeterKey
 	for _, in := range s.Inbounds {
 		if !in.Enabled || in.ServerID != s.ServerID {
@@ -75,13 +108,13 @@ func MeterKeys(s Snapshot, now int64) []MeterKey {
 		}
 		slices.Sort(targets)
 		for _, name := range slices.Compact(targets) {
-			for _, path := range decisions(s, name, p.Failure) {
+			for _, path := range meteredDecisions(s, name, p.Failure, opts.ExitHealthDir) {
 				target := path.target
 				if target == "" {
 					continue
 				}
 				for _, u := range s.Users {
-					if UserEligible(u, now) && s.allowsInbound(u.ID, in.ID) {
+					if UserEligible(u, opts.Now.Unix()) && s.allowsInbound(u.ID, in.ID) {
 						keys = append(keys, MeterKey{in.ID, in.Tag, u.ID, target})
 					}
 				}
@@ -94,7 +127,7 @@ func MeterKeys(s Snapshot, now int64) []MeterKey {
 // A matching direct decision resolves locally, rejects private results, then
 // routes immediately. An unmatched forwarding decision never triggers local DNS.
 func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, users []User) error {
-	presets := map[string]bool{}
+	loadedRuleSets := map[string]bool{}
 	emitted := map[int64]bool{}
 	for _, in := range ins {
 		if !in.Enabled || in.ServerID != s.ServerID {
@@ -109,15 +142,22 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 		for i, step := range steps {
 			parts := []routeRule{{Inbound: []string{in.Tag}}}
 			if i < len(p.Rules) {
-				r, err := inboundDestination(cfg, s, step.Match, presets)
+				r, err := inboundDestination(cfg, s, step.Match, loadedRuleSets)
 				if err != nil {
 					return err
 				}
 				parts = append(parts, r)
 			}
-			for _, path := range decisions(s, step.Target, p.Failure) {
+			for _, path := range meteredDecisions(s, step.Target, p.Failure, opts.ExitHealthDir) {
 				target, out := path.target, path.out
 				conditions := parts
+				if path.downRule != "" {
+					if !loadedRuleSets[path.downRule] {
+						cfg.Route.RuleSet = append(cfg.Route.RuleSet, ruleSetConfig{Type: "local", Tag: path.downRule, Path: filepath.Join(opts.ExitHealthDir, path.downRule+".json")})
+						loadedRuleSets[path.downRule] = true
+					}
+					conditions = append(slices.Clone(parts), routeRule{RuleSet: []string{path.downRule}})
+				}
 				if path.network != "" {
 					conditions = append(slices.Clone(parts), routeRule{Network: []string{path.network}})
 				}
@@ -145,6 +185,11 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 						return err
 					}
 					tag := "bp-meter-" + strconv.FormatInt(id, 10)
+					if opts.ExitHealthDir != "" {
+						if hop := s.Exit.Instance(step.Target); hop != nil && !hop.Unavailable {
+							tag = ExitMeterGroup(hop.Revision, out == nil) + "/" + strconv.FormatInt(id, 10)
+						}
+					}
 					if !emitted[id] {
 						if out != nil {
 							cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))

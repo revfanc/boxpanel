@@ -55,7 +55,7 @@ func TestChangedNodeIPReceivesLogLeaseAndNewExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	peer.Store("8.8.4.4:5678")
-	monitor := agent.ExitMonitor{Reader: f.conn, Writer: f.conn, Manager: f.apply}
+	monitor := agent.ExitMonitor{Reader: f.conn, Writer: f.conn, Manager: f.apply.manager}
 	if _, err := f.conn.Exec("UPDATE servers SET public_ip='9.9.9.9' WHERE is_local=1"); err != nil {
 		t.Fatal(err)
 	}
