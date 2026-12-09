@@ -9,9 +9,10 @@ import (
 )
 
 type inboundRoute struct {
-	match    routeRule
-	network  string
-	outbound *exitlink.Instance // nil blocks a missing or unavailable target
+	inboundID int64
+	match     routeRule
+	network   string
+	outbound  *exitlink.Instance // nil blocks a missing or unavailable target
 }
 
 // Compile matches once per snapshot. Multiple users and inbounds share the
@@ -77,7 +78,7 @@ func compileInboundRoutes(cfg *config, s Snapshot, inbounds []Inbound) ([]inboun
 					parts = append(parts, match)
 				}
 				parts = append(parts, directMatches...)
-				routes = append(routes, inboundRoute{routeRule{Type: "logical", Mode: "and", Rules: parts}, path.network, path.out})
+				routes = append(routes, inboundRoute{in.ID, routeRule{Type: "logical", Mode: "and", Rules: parts}, path.network, path.out})
 			}
 		}
 	}
@@ -118,9 +119,12 @@ func inboundDestination(cfg *config, s Snapshot, match exitlink.Rules, loaded ma
 	return routeRule{Type: "logical", Mode: "or", Rules: items}, nil
 }
 
-func addInboundUserRoutes(cfg *config, routes []inboundRoute, user User, mark uint32) {
+func addInboundUserRoutes(cfg *config, s Snapshot, routes []inboundRoute, user User, mark uint32) {
 	emitted := map[exitlink.Target]bool{}
 	for _, route := range routes {
+		if !s.allowsInbound(user.ID, route.inboundID) {
+			continue
+		}
 		match := route.match
 		match.Rules = append(slices.Clone(match.Rules), routeRule{AuthUser: []string{user.Name}})
 		if route.network != "" {

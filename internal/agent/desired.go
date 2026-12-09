@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/confgen"
@@ -77,6 +78,11 @@ func (m *Master) Desired(ctx context.Context, identity authenticated) (Desired, 
 	var protocol int
 	if err := tx.QueryRowContext(ctx, "SELECT protocol FROM servers WHERE id=?", identity.id).Scan(&protocol); err != nil {
 		return out, fmt.Errorf("read desired exit capability: %w", err)
+	}
+	if protocol < InboundAccessProtocol {
+		// A downgraded node cannot enforce a partial grant. Omit those users
+		// entirely until it advertises support again.
+		out.Users = slices.DeleteFunc(out.Users, func(u DesiredUser) bool { return u.InboundIDs != nil })
 	}
 	if protocol < SharedRealityProtocol {
 		seen := map[int]bool{}
@@ -153,8 +159,11 @@ func desiredInbounds(ctx context.Context, tx *sql.Tx, serverID int64) ([]Desired
 
 // desiredUsers lists the eligible users that may use serverID.
 func desiredUsers(ctx context.Context, tx *sql.Tx, serverID, now int64) ([]DesiredUser, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,uuid,password,enabled,traffic_limit,traffic_up,traffic_down,expire_at
-		FROM users WHERE `+db.UserServerAccess+` ORDER BY id`, serverID)
+	grants, err := db.ServerInboundGrants(ctx, tx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,uuid,password,enabled,traffic_limit,traffic_up,traffic_down,expire_at,`+db.UserServerAccess+` FROM users ORDER BY id`, serverID)
 	if err != nil {
 		return nil, fmt.Errorf("read desired users: %w", err)
 	}
@@ -162,11 +171,16 @@ func desiredUsers(ctx context.Context, tx *sql.Tx, serverID, now int64) ([]Desir
 	users := []DesiredUser{}
 	for rows.Next() {
 		var user confgen.User
-		if err := rows.Scan(&user.ID, &user.Name, &user.UUID, &user.Password, &user.Enabled, &user.TrafficLimit, &user.TrafficUp, &user.TrafficDown, &user.ExpireAt); err != nil {
+		var whole bool
+		if err := rows.Scan(&user.ID, &user.Name, &user.UUID, &user.Password, &user.Enabled, &user.TrafficLimit, &user.TrafficUp, &user.TrafficDown, &user.ExpireAt, &whole); err != nil {
 			return nil, fmt.Errorf("scan desired user: %w", err)
 		}
-		if confgen.UserEligible(user, now) {
-			users = append(users, DesiredUser{user.ID, user.Name, user.UUID, user.Password})
+		if confgen.UserEligible(user, now) && (whole || len(grants[user.ID]) > 0) {
+			u := DesiredUser{ID: user.ID, Name: user.Name, UUID: user.UUID, Password: user.Password}
+			if !whole {
+				u.InboundIDs = grants[user.ID]
+			}
+			users = append(users, u)
 		}
 	}
 	return users, rows.Err()

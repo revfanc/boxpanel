@@ -65,6 +65,16 @@ func TestServerGolden(t *testing.T) {
 		change func(*Snapshot, *Options)
 	}
 	cases := []goldenCase{
+		{"inbound_access", func(s *Snapshot, o *Options) {
+			s.InboundGrants = map[int64][]int64{s.Users[0].ID: {1}, s.Users[1].ID: {2}}
+			o.RouteMeters = map[MeterKey]int64{}
+			for i, k := range MeterKeys(*s, o.Now.Unix()) {
+				o.RouteMeters[k] = int64(i + 1)
+			}
+			if len(o.RouteMeters) != 2 {
+				t.Fatal("expected one meter per authorized combination")
+			}
+		}},
 		{"shared_reality", func(s *Snapshot, opts *Options) {
 			a := s.Inbounds[1]
 			b := a

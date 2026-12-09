@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/revfanc/boxpanel/internal/confgen"
 	"github.com/revfanc/boxpanel/internal/reality"
+	"github.com/revfanc/boxpanel/internal/subscription"
 )
 
 const targetBody = "boxpanel offline loopback: authenticated proxy reached the target\n"
@@ -144,4 +146,48 @@ func proxyGET(proxyAddress, target string) (int, string, error) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	return resp.StatusCode, string(body), err
+}
+
+// Exercise the original two-node client after the server revokes Hysteria2.
+func TestSavedClientAfterInboundRevocation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("loopback integration test disabled by -short")
+	}
+	binary := singboxBinary(t)
+	f := newFixture(t, handshakeServer(t))
+	if _, err := f.writer.Exec("UPDATE users SET all_servers=0 WHERE id=1; INSERT INTO user_inbounds VALUES (1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	store := subscription.Store{DB: f.reader}
+	data, err := store.Load(t.Context(), 1, nil)
+	if err != nil || len(data.Nodes) != 1 || data.Nodes[0].ID != 1 {
+		t.Fatal("expected only the authorized Reality node", err)
+	}
+	f.snapshot.InboundGrants = map[int64][]int64{1: {1}}
+	raw, err := confgen.Build(f.snapshot, f.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := startCore(t, binary, "restricted", loopbackServer(t, raw), f.releaseServerPorts, f.secrets)
+	core.waitTCP(t, f.realityAddress)
+	core.waitUDP(t, f.hysteriaAddress)
+	var hits atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); io.WriteString(w, targetBody) }))
+	defer target.Close()
+	for _, node := range []string{"hysteria2", "reality"} {
+		t.Run(node, func(t *testing.T) {
+			mixed := reserveTCP(t)
+			client := startCore(t, binary, "saved-client", loopbackClient(t, f.client, node, mixed.port()), mixed.release, f.secrets)
+			client.waitTCP(t, mixed.address())
+			status, body, err := proxyGET(mixed.address(), target.URL)
+			if node == "reality" {
+				if err != nil || status != 200 || body != targetBody || hits.Load() != 1 {
+					t.Fatalf("authorized node failed: HTTP %d, %v", status, err)
+				}
+			} else if hits.Load() != 0 || err == nil && status < 500 {
+				t.Fatal("revoked client obtained access")
+			}
+			core.assertAlive(t)
+		})
+	}
 }

@@ -57,6 +57,10 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 	if err != nil {
 		return s, nil, fmt.Errorf("read inbounds: %w", err)
 	}
+	s.InboundGrants, err = db.ServerInboundGrants(ctx, tx, s.ServerID)
+	if err != nil {
+		return s, nil, err
+	}
 	// Users without access to this server stay out of its config; their
 	// credentials are still redacted from diagnostics.
 	rows, err = tx.QueryContext(ctx, "SELECT id,name,uuid,password,enabled,traffic_limit,traffic_up,traffic_down,expire_at,sub_token,"+
@@ -73,6 +77,9 @@ func snapshot(ctx context.Context, tx *sql.Tx) (confgen.Snapshot, []string, erro
 			return s, nil, fmt.Errorf("scan user: %w", err)
 		}
 		if allowed {
+			delete(s.InboundGrants, u.ID)
+		}
+		if allowed || len(s.InboundGrants[u.ID]) > 0 {
 			s.Users = append(s.Users, u)
 		}
 		secrets = append(secrets, u.UUID, u.Password, token)

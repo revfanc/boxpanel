@@ -423,10 +423,10 @@ func (m *Master) RecordHeartbeat(ctx context.Context, identity authenticated, in
 		monitoring = new(string(encoded))
 	}
 	err = tx.QueryRowContext(ctx, `UPDATE servers SET status='online',last_seen_at=?,updated_at=?,version=?,singbox_active=?,uptime=?,
-		desired_generation=desired_generation+CASE WHEN protocol<? AND ? AND exit_used=1 THEN 1 ELSE 0 END,
+		desired_generation=desired_generation+CASE WHEN (protocol<? AND ? AND exit_used=1) OR ((protocol>=?)<>? AND EXISTS (SELECT 1 FROM user_inbounds a JOIN inbounds i ON i.id=a.inbound_id WHERE i.server_id=servers.id)) THEN 1 ELSE 0 END,
 		protocol=?,interfaces=coalesce(?,interfaces),monitoring=?,applied_generation=coalesce(?,applied_generation),sync_error=CASE WHEN ? IS NULL THEN sync_error ELSE ? END
 		WHERE id=? RETURNING desired_generation`, now.Unix(), now.Unix(), in.Version, in.SingboxActive, in.Uptime,
-		ExitTargetProtocol, in.Protocol >= ExitTargetProtocol, max(1, in.Protocol), names, monitoring,
+		ExitTargetProtocol, in.Protocol >= ExitTargetProtocol, InboundAccessProtocol, in.Protocol >= InboundAccessProtocol, max(1, in.Protocol), names, monitoring,
 		in.AppliedGeneration, in.AppliedGeneration, in.SyncError, identity.id).Scan(&reply.DesiredGeneration)
 	if err != nil {
 		return reply, fmt.Errorf("record agent heartbeat: %w", err)

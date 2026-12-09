@@ -164,7 +164,7 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM servers WHERE status<>'removed'").Scan(&serverCount); err != nil {
 		return d, fmt.Errorf("count subscription servers: %w", err)
 	}
-	// Only servers the user may use; see db.UserServerAccess.
+	// Routing restrictions and exported nodes use the same inbound grants.
 	restrictions, err := subscriptionRestrictions(ctx, tx, u.ID, s.now())
 	if err != nil {
 		return d, err
@@ -172,8 +172,8 @@ func (s *Store) Load(ctx context.Context, id int64, token *string) (Data, error)
 	rows, err := tx.QueryContext(ctx, `SELECT i.id,i.remark,i.protocol,i.port,i.options,s.public_host,s.name,s.is_local,s.id,i.agent_cert_id
 		FROM inbounds i JOIN servers s ON s.id=i.server_id JOIN users u ON u.id=?
 		WHERE i.enabled=1 AND s.status<>'removed' AND (s.is_local=1 OR i.agent_keys_ready=1)
-		AND (u.all_servers=1 OR EXISTS (SELECT 1 FROM user_servers us WHERE us.user_id=u.id AND us.server_id=s.id))
-		ORDER BY s.is_local DESC,s.id,i.id`, u.ID)
+		AND `+db.UserInboundAccess+`
+		ORDER BY s.is_local DESC,s.id,i.id`, u.ID, db.InboundAccessProtocol)
 	if err != nil {
 		return d, fmt.Errorf("read subscription inbounds: %w", err)
 	}
@@ -310,8 +310,8 @@ func subscriptionRestrictions(ctx context.Context, tx *sql.Tx, user int64, now t
 	  LEFT JOIN proxies p ON t.target='p:'||p.id
 	  LEFT JOIN exit_links l ON l.entry_id=t.server_id AND l.target=t.target
 	  WHERE i.enabled AND s.status<>'removed' AND (s.is_local OR i.agent_keys_ready)
-	    AND (u.all_servers OR EXISTS(SELECT 1 FROM user_servers a WHERE a.user_id=u.id AND a.server_id=s.id))
-	    AND coalesce(json_extract(i.route_policy,'$.failure'),'block')='block'`, exitlink.UDPProbeProtocol, user)
+	    AND `+db.UserInboundAccess+`
+	    AND coalesce(json_extract(i.route_policy,'$.failure'),'block')='block'`, exitlink.UDPProbeProtocol, user, db.InboundAccessProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("read subscription exit capabilities: %w", err)
 	}

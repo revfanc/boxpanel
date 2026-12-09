@@ -355,3 +355,29 @@ func TestExitMigrationPreservesOnlyAppliedUDPPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestInboundGrantMigrationPreservesDynamicAccess(t *testing.T) {
+	conn := legacyServersDB(t)
+	migrateToVersion(t, conn, 27)
+	mustExec(t, conn, `INSERT INTO users (id,name,uuid,password,sub_token,created_at,all_servers) VALUES
+ (1,'all','uuid1','p1','t1',1,1),(2,'local','uuid2','p2','t2',1,0);
+ INSERT INTO user_servers VALUES (2,1)`)
+	if err := Migrate(t.Context(), conn); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `INSERT INTO servers (id,name,public_host,status) VALUES (2,'new','new.example','online');
+ INSERT INTO inbounds (id,server_id,tag,protocol,port,options,created_at,updated_at)
+ VALUES (4,1,'new-local','vless_reality',8443,'{}',1,1),(5,2,'new-remote','hysteria2',443,'{}',1,1)`)
+	var all, local int
+	for _, tc := range []struct {
+		user  int
+		count *int
+	}{{1, &all}, {2, &local}} {
+		if err := conn.QueryRow(`SELECT count(*) FROM inbounds i JOIN servers s ON s.id=i.server_id JOIN users u ON u.id=? WHERE `+UserInboundAccess, tc.user, InboundAccessProtocol).Scan(tc.count); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if all != 3 || local != 2 {
+		t.Fatalf("inherited node counts: all %d, local %d", all, local)
+	}
+}

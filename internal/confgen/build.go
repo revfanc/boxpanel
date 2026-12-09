@@ -59,7 +59,16 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 			return nil, fmt.Errorf("build config: inbound %d: choose a TCP port different from the Clash API port", in.ID)
 		}
 		ids[in.ID], tags[in.Tag], ports[in.Port] = true, true, true
-		out, err := buildInbound(in, users, opts)
+		inboundUsers := users
+		if len(snapshot.InboundGrants) > 0 {
+			inboundUsers = nil
+			for _, u := range users {
+				if snapshot.allowsInbound(u.ID, in.ID) {
+					inboundUsers = append(inboundUsers, u)
+				}
+			}
+		}
+		out, err := buildInbound(in, inboundUsers, opts)
 		if err != nil {
 			return nil, fmt.Errorf("build config: inbound %d: %w", in.ID, err)
 		}
@@ -105,7 +114,7 @@ func Build(snapshot Snapshot, opts Options) ([]byte, error) {
 				outbound.RoutingMark = mark
 			}
 			cfg.Outbounds = append(cfg.Outbounds, outbound)
-			addInboundUserRoutes(&cfg, routes, user, outbound.RoutingMark)
+			addInboundUserRoutes(&cfg, snapshot, routes, user, outbound.RoutingMark)
 		}
 	}
 	// Only locally dialed traffic reaches DNS, including incoming exit links

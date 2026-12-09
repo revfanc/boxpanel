@@ -3,6 +3,7 @@ package confgen
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/exitlink"
@@ -11,7 +12,8 @@ import (
 // Snapshot contains only the database fields needed for server generation.
 // The caller must obtain it from one consistent transaction. It contains secrets.
 type Snapshot struct {
-	ServerID        int64 // selects inbounds for this server; zero matches unassigned inbounds
+	InboundGrants   map[int64][]int64 // user ID to sorted inbound IDs; absent for whole-server users
+	ServerID        int64             // selects inbounds for this server; zero matches unassigned inbounds
 	Inbounds        []Inbound
 	Users           []User
 	BlockBittorrent bool
@@ -40,6 +42,15 @@ type User struct {
 	TrafficUp    int64
 	TrafficDown  int64
 	ExpireAt     int64
+}
+
+func (s Snapshot) allowsInbound(userID, inboundID int64) bool {
+	ids, limited := s.InboundGrants[userID]
+	if !limited {
+		return true
+	}
+	_, ok := slices.BinarySearch(ids, inboundID)
+	return ok
 }
 
 // Options supplies stable runtime inputs. Build never invents paths, secrets,

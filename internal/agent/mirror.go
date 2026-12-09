@@ -233,9 +233,14 @@ func mirrorUsers(ctx context.Context, tx *sql.Tx, users []DesiredUser) error {
 			delete(old, user.ID)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO users
-			(id,name,uuid,password,sub_token,traffic_up,traffic_down,traffic_epoch,created_at)
-			VALUES (?,?,?,?,?,?,?,?,unixepoch())`, user.ID, user.Name, user.UUID, user.Password, c.token, c.up, c.down, c.epoch); err != nil {
+			(id,name,uuid,password,sub_token,traffic_up,traffic_down,traffic_epoch,all_servers,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,unixepoch())`, user.ID, user.Name, user.UUID, user.Password, c.token, c.up, c.down, c.epoch, user.InboundIDs == nil); err != nil {
 			return fmt.Errorf("save mirrored user: %w", err)
+		}
+		for _, id := range user.InboundIDs {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO user_inbounds(user_id,inbound_id) VALUES (?,?)", user.ID, id); err != nil {
+				return fmt.Errorf("save mirrored inbound grant: %w", err)
+			}
 		}
 	}
 	for id, c := range old {

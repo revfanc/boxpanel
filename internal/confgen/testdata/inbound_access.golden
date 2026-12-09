@@ -1,0 +1,215 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "dns-local"
+      }
+    ],
+    "final": "dns-local"
+  },
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-reality-443",
+      "listen": "::",
+      "listen_port": 443,
+      "users": [
+        {
+          "name": "bob",
+          "uuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "flow": "xtls-rprx-vision"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "www.example.com",
+            "server_port": 443
+          },
+          "private_key": "EBEREREREREREREREREREREREREREREREREREREREVE",
+          "short_id": [
+            "0123456789abcdef",
+            "12345678"
+          ]
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "hy2-8443",
+      "listen": "::",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": "alice",
+          "password": "test-only-alice-password"
+        }
+      ],
+      "ignore_client_bandwidth": true,
+      "tls": {
+        "enabled": true,
+        "alpn": [
+          "h3"
+        ],
+        "certificate_path": "/etc/boxpanel/certs/hy2.crt",
+        "key_path": "/etc/boxpanel/certs/hy2.key"
+      },
+      "masquerade": {
+        "type": "proxy",
+        "url": "https://www.bing.com/",
+        "rewrite_host": true
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "routing_mark": 3087007746,
+      "type": "direct",
+      "tag": "bp-meter-2"
+    },
+    {
+      "routing_mark": 3087007745,
+      "type": "direct",
+      "tag": "bp-meter-1"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "bittorrent",
+        "action": "reject"
+      },
+      {
+        "ip_is_private": true,
+        "action": "reject",
+        "inbound": [
+          "vless-reality-443",
+          "hy2-8443"
+        ]
+      },
+      {
+        "action": "resolve",
+        "server": "dns-local",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          }
+        ]
+      },
+      {
+        "action": "reject",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "ip_is_private": true
+          }
+        ]
+      },
+      {
+        "outbound": "bp-meter-2",
+        "action": "route",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "vless-reality-443"
+            ]
+          },
+          {
+            "auth_user": [
+              "bob"
+            ]
+          }
+        ]
+      },
+      {
+        "action": "resolve",
+        "server": "dns-local",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "hy2-8443"
+            ]
+          }
+        ]
+      },
+      {
+        "action": "reject",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "hy2-8443"
+            ]
+          },
+          {
+            "ip_is_private": true
+          }
+        ]
+      },
+      {
+        "outbound": "bp-meter-1",
+        "action": "route",
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "inbound": [
+              "hy2-8443"
+            ]
+          },
+          {
+            "auth_user": [
+              "alice"
+            ]
+          }
+        ]
+      },
+      {
+        "action": "resolve",
+        "server": "dns-local"
+      },
+      {
+        "ip_is_private": true,
+        "action": "reject"
+      }
+    ],
+    "final": "direct",
+    "default_domain_resolver": "dns-local"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:19090",
+      "secret": "test-only-clash-secret"
+    }
+  }
+}
