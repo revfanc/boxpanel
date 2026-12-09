@@ -25,3 +25,31 @@ func LocalServerID(ctx context.Context, q interface {
 	}
 	return id, nil
 }
+
+// InboundAccessProtocol is the first node protocol with per-user inbound grants.
+const InboundAccessProtocol = 14
+
+// UserInboundAccess joins users u, inbounds i, and servers s. Bind the
+// minimum inbound-access protocol to exclude partial grants on older nodes.
+const UserInboundAccess = `(u.all_servers OR EXISTS (SELECT 1 FROM user_servers a WHERE a.user_id=u.id AND a.server_id=i.server_id)
+ OR ((s.is_local OR s.protocol>=?) AND EXISTS (SELECT 1 FROM user_inbounds a WHERE a.user_id=u.id AND a.inbound_id=i.id)))`
+
+// ServerInboundGrants returns the individually selected inbound IDs on this
+// server. Callers also check UserServerAccess for dynamic whole-server grants.
+func ServerInboundGrants(ctx context.Context, tx *sql.Tx, serverID int64) (map[int64][]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT a.user_id,a.inbound_id FROM user_inbounds a
+ JOIN inbounds i ON i.id=a.inbound_id WHERE i.server_id=? ORDER BY a.user_id,a.inbound_id`, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("read inbound grants: %w", err)
+	}
+	defer rows.Close()
+	grants := map[int64][]int64{}
+	for rows.Next() {
+		var uid, iid int64
+		if err := rows.Scan(&uid, &iid); err != nil {
+			return nil, fmt.Errorf("scan inbound grant: %w", err)
+		}
+		grants[uid] = append(grants[uid], iid)
+	}
+	return grants, rows.Err()
+}

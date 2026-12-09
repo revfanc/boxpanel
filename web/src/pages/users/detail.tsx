@@ -93,7 +93,7 @@ export function UserDetailPage() {
           <TrafficByServer user={current} />
         </> },
         { id: 'settings', label: t.users.tabs.settings, content: <Panel title={t.users.edit}>
-          <UserForm user={current} showServers />
+          <UserForm user={current} />
           <UserActions user={current} scope="settings" />
         </Panel> },
       ]} />}

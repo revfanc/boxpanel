@@ -81,7 +81,7 @@ func MeterKeys(s Snapshot, now int64) []MeterKey {
 					continue
 				}
 				for _, u := range s.Users {
-					if UserEligible(u, now) {
+					if UserEligible(u, now) && s.allowsInbound(u.ID, in.ID) {
 						keys = append(keys, MeterKey{in.ID, in.Tag, u.ID, target})
 					}
 				}
@@ -136,6 +136,9 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 					cfg.Route.Rules = append(cfg.Route.Rules, resolve, guard)
 				}
 				for _, u := range users {
+					if !s.allowsInbound(u.ID, in.ID) {
+						continue
+					}
 					id := opts.RouteMeters[MeterKey{in.ID, in.Tag, u.ID, target}]
 					mark, err := fwmark.Route(id)
 					if err != nil {

@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
 	"slices"
 	"testing"
 )
@@ -59,4 +62,56 @@ func TestUserServerAccessAPI(t *testing.T) {
 		t.Fatalf("created with selection = %+v", created)
 	}
 	f.call(t, "POST", "users", `{"name":"carol","all_servers":false}`, 400)
+}
+
+func TestUserInboundAccessAPI(t *testing.T) {
+	f := newResources(t, false)
+	for _, port := range []int{8443, 8444} {
+		f.call(t, "POST", "inbounds", fmt.Sprintf(`{"protocol":"hysteria2","port":%d}`, port), 201)
+	}
+	created := decodeResult[userView](t, f.call(t, "POST", "users", `{"name":"alice","inbound_ids":[2,2]}`, 201))
+	if created.AllServers || len(created.ServerIDs) != 0 || !slices.Equal(created.InboundIDs, []int64{2}) {
+		t.Fatal("unexpected individual selection")
+	}
+	readCounts := func() []int {
+		t.Helper()
+		body, err := os.ReadFile(f.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Inbounds []struct{ Users []json.RawMessage }
+		}
+		if err := json.Unmarshal(body, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		var counts []int
+		for _, in := range cfg.Inbounds {
+			counts = append(counts, len(in.Users))
+		}
+		return counts
+	}
+	if !slices.Equal(readCounts(), []int{0, 1}) {
+		t.Fatal("local kernel did not restrict the user")
+	}
+	f.call(t, "PUT", "users/1", `{"inbound_ids":[999]}`, 400)
+	list := decodeResult[[]userView](t, f.call(t, "GET", "users", "", 200))
+	if !slices.Equal(list[0].InboundIDs, created.InboundIDs) {
+		t.Fatal("failed update changed the list")
+	}
+	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","port":8445}`, 201)
+	if !slices.Equal(readCounts(), []int{0, 1, 0}) {
+		t.Fatal("new inbound inherited fixed grant")
+	}
+	f.call(t, "PUT", "users/1", `{"server_ids":[1]}`, 200)
+	f.call(t, "POST", "inbounds", `{"protocol":"hysteria2","port":8446}`, 201)
+	if !slices.Equal(readCounts(), []int{1, 1, 1, 1}) {
+		t.Fatal("whole-server grant missed newly created inbound")
+	}
+	f.call(t, "PUT", "users/1", `{"inbound_ids":[1]}`, 200)
+	f.call(t, "DELETE", "inbounds/1", "", 204)
+	detail := decodeResult[userView](t, f.call(t, "GET", "users/1", "", 200))
+	if detail.AllServers || len(detail.ServerIDs)+len(detail.InboundIDs) != 0 || !slices.Equal(readCounts(), []int{0, 0, 0}) {
+		t.Fatal("deleting the last inbound broadened access")
+	}
 }

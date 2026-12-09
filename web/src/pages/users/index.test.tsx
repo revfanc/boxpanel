@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { UsersPage } from '.'
-import { deferred, failure, mockAPI, mountPage, proxyUser, server } from '@/test/resources'
+import { deferred, failure, mockAPI, mountPage, proxyUser, inbound, server } from '@/test/resources'
 import { zhCN as t } from '@/i18n/zh-CN'
 
 it('loads and recovers to an empty state, then creates a user with bytes and Unix seconds', async () => {
@@ -46,7 +46,8 @@ it('limits a user to selected servers and requires at least one', async () => {
   await user.click(all)
   await user.click(within(dialog).getByRole('button', { name: t.common.save }))
   expect(await within(dialog).findByText(t.users.serversRequired)).toBeVisible()
-  await user.click(within(dialog).getByRole('checkbox', { name: 'edge · edge.example' }))
+  await user.click(within(dialog).getByRole('button', { name: /edge · edge.example/ }))
+  await user.click(within(dialog).getByRole('checkbox', { name: t.users.wholeServer }))
   await user.click(within(dialog).getByRole('button', { name: t.common.save }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   const body = JSON.parse(String(fetch.mock.calls.find(([, init]) => init?.method === 'PUT')?.[1]?.body))
@@ -120,4 +121,36 @@ it('warns when a quota edit restores an exhausted user', async () => {
   await user.clear(screen.getByLabelText(t.users.limit))
   await user.type(screen.getByLabelText(t.users.limit), '10')
   expect(screen.getByText(t.common.applyHint)).toBeVisible()
+})
+
+it('keeps manually selected nodes fixed even when all current children are checked', async () => {
+  let saved = proxyUser
+  mockAPI({ '/users': () => Response.json([saved]), '/inbounds': () => Response.json([inbound]),
+    'PUT /users/1': (init) => { saved = { ...saved, ...JSON.parse(String(init.body)) }; return Response.json(saved) } })
+  const { user } = mountPage(<UsersPage />)
+  await user.click(await screen.findByRole('button', { name: t.common.edit }))
+  let dialog = within(screen.getByRole('dialog'))
+  await user.click(dialog.getByRole('checkbox', { name: t.users.allServers }))
+  const child = await dialog.findByRole('checkbox', { name: /Reality.*443/ })
+  child.focus()
+  await user.keyboard('[Space]')
+  expect(child).toBeChecked()
+  expect(dialog.getByRole('checkbox', { name: t.users.wholeServer })).not.toBeChecked()
+  await user.click(dialog.getByRole('button', { name: t.common.save }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(saved).toMatchObject({all_servers:false, server_ids:[], inbound_ids:[1]})
+  await user.click(screen.getByRole('button', { name: t.common.edit }))
+  dialog = within(screen.getByRole('dialog'))
+  expect(await dialog.findByRole('checkbox', { name: /Reality.*443/ })).toBeChecked()
+  await user.click(dialog.getByRole('checkbox', { name: t.users.wholeServer }))
+  expect(dialog.getByRole('checkbox', { name: /Reality.*443/ })).toBeChecked()
+  await user.click(dialog.getByRole('button', { name: t.common.save }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(saved).toMatchObject({ all_servers: false, server_ids: [1], inbound_ids: [] })
+  await user.click(screen.getByRole('button', { name: t.common.edit }))
+  dialog = within(screen.getByRole('dialog'))
+  await user.click(await dialog.findByRole('checkbox', { name: /Reality.*443/ }))
+  expect(dialog.getByRole('checkbox', { name: t.users.wholeServer })).not.toBeChecked()
+  await user.click(dialog.getByRole('button', { name: t.common.save }))
+  expect(await dialog.findByRole('alert')).toHaveTextContent(t.users.serversRequired)
 })

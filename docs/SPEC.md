@@ -158,7 +158,7 @@ CREATE TABLE users (
   expire_at INTEGER NOT NULL DEFAULT 0,       -- unix 秒，0=永不
   remark TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
-  all_servers INTEGER NOT NULL DEFAULT 1      -- T9.2：1=全部服务器（含以后新增），0=仅 user_servers
+  all_servers INTEGER NOT NULL DEFAULT 1      -- T9.2：1=全部服务器（含以后新增），0=按整机与指定入站的并集授权
 );
 
 CREATE TABLE user_servers (                   -- T9.2，仅 all_servers=0 的用户有行
@@ -166,11 +166,17 @@ CREATE TABLE user_servers (                   -- T9.2，仅 all_servers=0 的用
   server_id INTEGER NOT NULL REFERENCES servers(id),
   PRIMARY KEY (user_id, server_id)
 );
+
+CREATE TABLE user_inbounds (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  inbound_id INTEGER NOT NULL REFERENCES inbounds(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, inbound_id)
+);
 ```
 
-启用的用户默认在所有服务器共享；`all_servers=0` 的用户只用于 `user_servers` 中的服务器（T9.2）。每台服务器仅生成属于自己的启用入站，
-并只包含可用该服务器的用户：主控本机生成配置与下发远端期望状态都按服务器过滤，节点镜像收到的就是过滤后的用户（协议不变）。
-超额或过期的用户从配置中剔除。用户订阅只含其可用服务器上的节点。
+用户默认可用所有服务器的当前及未来入站。限定范围时，用户可用已选整台服务器的所有入站，以及其他服务器上逐个选中的入站。
+逐个勾全仍为固定清单。删除入站会清除对应授权，移动入站时指定授权随 ID 迁移。迁移 0028 保留升级前的全局与整机授权、凭证和订阅地址。
+本机配置、远端节点镜像和订阅都按入站校验权限，同时沿用启用、配额、到期检查。协议 14 承载指定入站清单。
 
 ### T1.1 存储约定
 

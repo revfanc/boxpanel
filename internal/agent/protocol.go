@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/auth"
+	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/singbox"
 )
@@ -38,7 +39,8 @@ const (
 	SharedRealityProtocol     = 11
 	RealityCandidatesProtocol = 12
 	CoreUpgradeProtocol       = 13
-	ProtocolVersion           = CoreUpgradeProtocol
+	InboundAccessProtocol     = db.InboundAccessProtocol
+	ProtocolVersion           = InboundAccessProtocol
 	MinNodeProtocol           = 2
 	MinMasterProtocol         = 2
 	InterfaceSamplesPath      = Prefix + "/interface-samples"
@@ -127,10 +129,11 @@ type DesiredInbound struct {
 }
 
 type DesiredUser struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	UUID     string `json:"uuid"`
-	Password string `json:"password"`
+	InboundIDs []int64 `json:"inbound_ids,omitempty"` // omitted for server-wide access
+	ID         int64   `json:"id"`
+	Name       string  `json:"name"`
+	UUID       string  `json:"uuid"`
+	Password   string  `json:"password"`
 }
 
 type DesiredRoute struct {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/revfanc/boxpanel/internal/auth"
@@ -28,10 +29,11 @@ type userView struct {
 	Remark          string `json:"remark"`
 	CreatedAt       int64  `json:"created_at"`
 	Status          string `json:"status"`
-	// AllServers includes servers added later; otherwise ServerIDs lists the
-	// non-removed servers whose config and subscription include the user.
+	// AllServers includes future servers and inbounds. Otherwise access is
+	// the union of whole servers and individually selected inbounds.
 	AllServers bool    `json:"all_servers"`
 	ServerIDs  []int64 `json:"server_ids"`
+	InboundIDs []int64 `json:"inbound_ids"`
 }
 
 type userServerTraffic struct {
@@ -54,7 +56,7 @@ type userReader interface {
 const userColumns = "id,name,uuid,enabled,traffic_limit,traffic_up,traffic_down,expire_at,remark,created_at,traffic_reset_day,traffic_reset_at,all_servers"
 
 func scanUser(row rowScanner) (userView, error) {
-	u := userView{ServerIDs: []int64{}}
+	u := userView{ServerIDs: []int64{}, InboundIDs: []int64{}}
 	if err := row.Scan(&u.ID, &u.Name, &u.UUID, &u.Enabled, &u.TrafficLimit, &u.TrafficUp, &u.TrafficDown, &u.ExpireAt, &u.Remark, &u.CreatedAt, &u.TrafficResetDay, &u.TrafficResetAt, &u.AllServers); err != nil {
 		return u, fmt.Errorf("read user: %w", err)
 	}
@@ -79,86 +81,70 @@ func readUser(ctx context.Context, q userReader, id int64) (userView, error) {
 	if err != nil {
 		return u, err
 	}
-	access, err := readUserServers(ctx, q, id)
-	if ids := access[id]; ids != nil {
-		u.ServerIDs = ids
-	}
+	access, err := readUserAccess(ctx, q, id)
+	access[id].fill(&u)
 	return u, err
 }
 
-// readUserServers maps user IDs to their selected non-removed servers; id=0
-// reads every user. Rows of users with all_servers=1 are never stored.
-func readUserServers(ctx context.Context, q userReader, id int64) (map[int64][]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT us.user_id,us.server_id FROM user_servers us
-		JOIN servers s ON s.id=us.server_id WHERE s.status<>'removed' AND (?=0 OR us.user_id=?)
-		ORDER BY us.user_id,us.server_id`, id, id)
-	if err != nil {
-		return nil, fmt.Errorf("read user servers: %w", err)
+type userAccess struct{ servers, inbounds []int64 }
+
+func (a userAccess) fill(u *userView) {
+	if a.servers != nil {
+		u.ServerIDs = a.servers
 	}
-	defer rows.Close()
-	result := map[int64][]int64{}
-	for rows.Next() {
-		var user, server int64
-		if err := rows.Scan(&user, &server); err != nil {
-			return nil, fmt.Errorf("scan user server: %w", err)
-		}
-		result[user] = append(result[user], server)
+	if a.inbounds != nil {
+		u.InboundIDs = a.inbounds
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read user servers: %w", err)
-	}
-	return result, nil
 }
 
-// saveUserServers stores the access of a user after validating the selected
-// servers. A nil ids keeps the current selection.
-func saveUserServers(ctx context.Context, tx *sql.Tx, userID int64, all bool, ids *[]int64) error {
-	if _, err := tx.ExecContext(ctx, "UPDATE users SET all_servers=? WHERE id=?", all, userID); err != nil {
-		return fmt.Errorf("save user server scope: %w", err)
+// id=0 reads access for the entire user list.
+func readUserAccess(ctx context.Context, q userReader, id int64) (map[int64]userAccess, error) {
+	rows, err := q.QueryContext(ctx, `SELECT a.user_id,0,a.server_id FROM user_servers a
+ JOIN servers s ON s.id=a.server_id WHERE s.status<>'removed' AND (?1=0 OR a.user_id=?1)
+ UNION ALL SELECT a.user_id,1,a.inbound_id FROM user_inbounds a JOIN inbounds i ON i.id=a.inbound_id
+ JOIN servers s ON s.id=i.server_id WHERE s.status<>'removed' AND (?1=0 OR a.user_id=?1)
+ ORDER BY 1,2,3`, id)
+	if err != nil {
+		return nil, fmt.Errorf("read user access: %w", err)
 	}
-	if all {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM user_servers WHERE user_id=?", userID); err != nil {
-			return fmt.Errorf("clear user servers: %w", err)
+	defer rows.Close()
+	result := map[int64]userAccess{}
+	for rows.Next() {
+		var uid, target int64
+		var inbound bool
+		if err := rows.Scan(&uid, &inbound, &target); err != nil {
+			return nil, fmt.Errorf("scan user access: %w", err)
 		}
-		return nil
+		a := result[uid]
+		if inbound {
+			a.inbounds = append(a.inbounds, target)
+		} else {
+			a.servers = append(a.servers, target)
+		}
+		result[uid] = a
 	}
-	if ids != nil {
-		wanted := map[int64]bool{}
-		for _, id := range *ids {
-			var ok bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM servers WHERE id=? AND status<>'removed')", id).Scan(&ok); err != nil {
-				return fmt.Errorf("check user server: %w", err)
-			}
-			if !ok {
-				return invalid("server_ids", "所选服务器不存在或已被移除；请刷新页面后重新选择。")
-			}
-			wanted[id] = true
+	return result, rows.Err()
+}
+
+// Only touch changed rows, so re-saving a selection does not invalidate nodes.
+func syncUserGrants(ctx context.Context, tx *sql.Tx, uid int64, current, wanted []int64, add, remove string) error {
+	keep := make(map[int64]bool, len(wanted))
+	for _, id := range wanted {
+		keep[id] = true
+	}
+	for _, id := range current {
+		if keep[id] {
+			delete(keep, id)
+			continue
 		}
-		current, err := readUserServers(ctx, tx, userID)
-		if err != nil {
-			return err
-		}
-		// Only touch rows that change, so untouched nodes keep their generation.
-		for _, id := range current[userID] {
-			if wanted[id] {
-				delete(wanted, id)
-			} else if _, err := tx.ExecContext(ctx, "DELETE FROM user_servers WHERE user_id=? AND server_id=?", userID, id); err != nil {
-				return fmt.Errorf("remove user server: %w", err)
-			}
-		}
-		for id := range wanted {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO user_servers (user_id,server_id) VALUES (?,?)", userID, id); err != nil {
-				return fmt.Errorf("add user server: %w", err)
-			}
+		if _, err := tx.ExecContext(ctx, remove, uid, id); err != nil {
+			return fmt.Errorf("remove user grant: %w", err)
 		}
 	}
-	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM user_servers us JOIN servers s ON s.id=us.server_id
-		WHERE us.user_id=? AND s.status<>'removed'`, userID).Scan(&count); err != nil {
-		return fmt.Errorf("count user servers: %w", err)
-	}
-	if count == 0 {
-		return invalid("server_ids", "请至少选择一台服务器，或选择「全部服务器」。")
+	for id := range keep {
+		if _, err := tx.ExecContext(ctx, add, uid, id); err != nil {
+			return fmt.Errorf("add user grant: %w", err)
+		}
 	}
 	return nil
 }
@@ -169,7 +155,14 @@ func (a *api) userList(w http.ResponseWriter, r *http.Request) {
 		a.resourceError(w, err)
 		return
 	}
-	rows, err := conn.QueryContext(r.Context(), "SELECT "+userColumns+" FROM users ORDER BY id")
+	ctx := r.Context()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		a.resourceError(w, fmt.Errorf("begin user list: %w", err))
+		return
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "SELECT "+userColumns+" FROM users ORDER BY id")
 	if err != nil {
 		a.resourceError(w, fmt.Errorf("list users: %w", err))
 		return
@@ -189,15 +182,13 @@ func (a *api) userList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows.Close()
-	access, err := readUserServers(r.Context(), conn, 0)
+	access, err := readUserAccess(ctx, tx, 0)
 	if err != nil {
 		a.resourceError(w, err)
 		return
 	}
 	for i := range result {
-		if ids := access[result[i].ID]; ids != nil {
-			result[i].ServerIDs = ids
-		}
+		access[result[i].ID].fill(&result[i])
 	}
 	writeJSON(w, 200, result)
 }
@@ -277,6 +268,7 @@ type userInput struct {
 	ExpireAt        *int64   `json:"expire_at"`
 	AllServers      *bool    `json:"all_servers"`
 	ServerIDs       *[]int64 `json:"server_ids"`
+	InboundIDs      *[]int64 `json:"inbound_ids"`
 }
 
 func (in userInput) validate(create bool) error {
@@ -287,6 +279,16 @@ func (in userInput) validate(create bool) error {
 		for _, id := range *in.ServerIDs {
 			if id <= 0 {
 				return invalid("server_ids", "服务器编号无效；请刷新页面后重新选择。")
+			}
+		}
+	}
+	if in.InboundIDs != nil {
+		if len(*in.InboundIDs) > 1000 {
+			return invalid("inbound_ids", "所选节点过多，请按整台服务器授权。")
+		}
+		for _, id := range *in.InboundIDs {
+			if id <= 0 {
+				return invalid("inbound_ids", "节点编号无效，请刷新后重新选择。")
 			}
 		}
 	}
@@ -377,7 +379,7 @@ func (a *api) userCreate(w http.ResponseWriter, r *http.Request) {
 		if err := db.SetSetting(ctx, tx, db.UserIDHighWatermark, id); err != nil {
 			return err
 		}
-		if err := applyUserServers(ctx, tx, id, input); err != nil {
+		if err := applyUserAccess(ctx, tx, id, input); err != nil {
 			return err
 		}
 		result, err = readUser(ctx, tx, id)
@@ -449,21 +451,85 @@ func (a *api) userUpdate(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(ctx, "UPDATE users SET name=?,remark=?,traffic_limit=?,expire_at=?,traffic_reset_day=? WHERE id=?", u.Name, u.Remark, u.TrafficLimit, u.ExpireAt, u.TrafficResetDay, u.ID); err != nil {
 			return err
 		}
-		return applyUserServers(ctx, tx, u.ID, input)
+		return applyUserAccess(ctx, tx, u.ID, input)
 	})
 }
 
-// applyUserServers saves server access when the input mentions it. Giving
-// only server_ids selects exactly those servers.
-func applyUserServers(ctx context.Context, tx *sql.Tx, id int64, input userInput) error {
-	if input.AllServers == nil && input.ServerIDs == nil {
+func applyUserAccess(ctx context.Context, tx *sql.Tx, id int64, input userInput) error {
+	if input.AllServers == nil && input.ServerIDs == nil && input.InboundIDs == nil {
 		return nil
 	}
-	all := false
-	if input.AllServers != nil {
-		all = *input.AllServers
+	all := input.AllServers != nil && *input.AllServers
+	if _, err := tx.ExecContext(ctx, "UPDATE users SET all_servers=? WHERE id=?", all, id); err != nil {
+		return fmt.Errorf("set user access scope: %w", err)
 	}
-	return saveUserServers(ctx, tx, id, all, input.ServerIDs)
+	if all {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM user_inbounds WHERE user_id=?", id); err != nil {
+			return fmt.Errorf("clear user inbound grants: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM user_servers WHERE user_id=?", id); err != nil {
+			return fmt.Errorf("clear user server grants: %w", err)
+		}
+		return nil
+	}
+	access, err := readUserAccess(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	current := access[id]
+	// A supplied allowlist replaces the selection as a whole. In particular,
+	// an older client sending only server_ids still grants exactly those servers.
+	var servers, selected []int64
+	if input.ServerIDs == nil && input.InboundIDs == nil {
+		servers, selected = current.servers, current.inbounds
+	}
+	if input.ServerIDs != nil {
+		servers = *input.ServerIDs
+		for _, sid := range servers {
+			var ok bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM servers WHERE id=? AND status<>'removed')", sid).Scan(&ok); err != nil {
+				return fmt.Errorf("check user server: %w", err)
+			}
+			if !ok {
+				return invalid("server_ids", "所选服务器不存在或已被移除，请刷新后重新选择。")
+			}
+		}
+	}
+	whole := map[int64]bool{}
+	for _, sid := range servers {
+		whole[sid] = true
+	}
+	if input.InboundIDs != nil {
+		selected = *input.InboundIDs
+	}
+	var inbounds []int64
+	for _, iid := range selected {
+		var sid int64
+		var supported bool
+		err := tx.QueryRowContext(ctx, `SELECT s.id,s.is_local OR s.protocol>=? FROM inbounds i JOIN servers s ON s.id=i.server_id WHERE i.id=? AND s.status<>'removed'`, db.InboundAccessProtocol, iid).Scan(&sid, &supported)
+		if errors.Is(err, sql.ErrNoRows) {
+			return invalid("inbound_ids", "所选节点不存在，请刷新后重新选择。")
+		}
+		if err != nil {
+			return fmt.Errorf("check user inbound: %w", err)
+		}
+		if whole[sid] {
+			continue
+		}
+		// A downgraded node suspends existing partial grants. Allow keeping
+		// those selections when editing unrelated user settings.
+		if !supported && (!slices.Contains(current.inbounds, iid) || slices.Contains(current.servers, sid)) {
+			return invalid("inbound_ids", "请先升级该服务器的 boxpanel 并等待心跳，再选择单个节点。")
+		}
+		inbounds = append(inbounds, iid)
+	}
+	if len(servers)+len(inbounds) == 0 {
+		return invalid("server_ids", "请至少选择一个节点、一台服务器或全部节点。")
+	}
+	if err := syncUserGrants(ctx, tx, id, current.servers, servers, "INSERT INTO user_servers (user_id,server_id) VALUES (?,?)", "DELETE FROM user_servers WHERE user_id=? AND server_id=?"); err != nil {
+		return err
+	}
+	return syncUserGrants(ctx, tx, id, current.inbounds, inbounds, "INSERT INTO user_inbounds (user_id,inbound_id) VALUES (?,?)", "DELETE FROM user_inbounds WHERE user_id=? AND inbound_id=?")
 }
 func (a *api) userToggle(w http.ResponseWriter, r *http.Request) {
 	enabled, ok := decodeToggle(w, r)

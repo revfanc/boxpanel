@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -223,6 +225,49 @@ func TestRemoteDesiredStateLifecycle(t *testing.T) {
 	}
 	if strings.Contains(links, private) || strings.Contains(f.logs.String(), private) || strings.Contains(f.logs.String(), want.Users[0].Password) {
 		t.Fatal("node private key or connection credentials leaked")
+	}
+
+	// Restrict one remote inbound without changing the user's whole-local grant.
+	grant := fmt.Sprintf(`{"server_ids":[1],"inbound_ids":[%d]}`, r.ID)
+	f.call(t, "PUT", "users/1", grant, 200)
+	sync()
+	var restricted struct {
+		Inbounds []struct {
+			Tag   string
+			Users []struct{ Name string }
+		}
+	}
+	if err := json.Unmarshal(read(nodeConfig), &restricted); err != nil {
+		t.Fatal(err)
+	}
+	if len(restricted.Inbounds) != 2 || len(restricted.Inbounds[0].Users) != 1 || restricted.Inbounds[0].Tag != r.Tag || len(restricted.Inbounds[1].Users) != 0 || load() != 2 || !bytes.Equal(read(f.config), localBytes) {
+		t.Fatal("partial grant did not reach the remote kernel and subscription")
+	}
+	stable := generation(2)
+	f.call(t, "PUT", "users/1", grant, 200)
+	if generation(2) != stable {
+		t.Fatal("unchanged inbound grants invalidated remote")
+	}
+	old := beat
+	old.Protocol = agent.InboundAccessProtocol - 1
+	if err := client.Heartbeat(ctx, 2, edge.Key, old); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := client.Desired(ctx, 2, edge.Key)
+	if err != nil || len(legacy.Users) != 0 || load() != 1 {
+		t.Fatal("old agent received a partially authorized user", err)
+	}
+	f.call(t, "PUT", "users/1", grant, 200)
+	f.call(t, "PUT", "users/1", fmt.Sprintf(`{"inbound_ids":[%d]}`, hy.ID), 400)
+	sync()
+	current, err := client.Desired(ctx, 2, edge.Key)
+	if err != nil || len(current.Users) != 1 || !slices.Equal(current.Users[0].InboundIDs, []int64{r.ID}) || load() != 2 {
+		t.Fatal("grant lost after upgrade", err)
+	}
+	f.call(t, "PUT", "users/1", `{"all_servers":true}`, 200)
+	sync()
+	if !bytes.Equal(read(nodeConfig), nodeBytes) || load() != 3 {
+		t.Fatal("restoring global grant failed")
 	}
 
 	// Upgrade, sync a second logical inbound and restore the original listener.

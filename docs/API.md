@@ -295,7 +295,7 @@ T9.3：远端行返回 `auto_upgrade`（布尔，默认 false），本机不返�
 | POST | `/interface-samples` | `{samples:[{sampled_at,interface,rx,tx}]}`，204 |
 | POST | `/logs` | `{id,batch_id,snapshot,lines}`，204 确认该批日志 |
 
-当前协议为 13。协议 13 支持通过节点心跳传送内核升级任务和执行结果。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
+当前协议为 14。协议 14 的期望状态在逐节点授权的用户上携带非空的 `users[].inbound_ids`（仅含本服务器入站）；整机用户省略该字段。协议 13 支持通过节点心跳传送内核升级任务和执行结果。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
 其签名认证通过的期望状态、流量、网卡样本及公开密钥请求返回 `426 agent_upgrade_required`。心跳回复的
 `version` / `protocol` 属于主控，`interface` 是该节点的网卡偏好，空字符串表示自动检测。
 `interfaces` 是最多 32 个互不重复的非回环 Linux 网卡名称。省略时保留上次选择列表，空数组会清空列表。
@@ -453,7 +453,7 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/users` | 列表（含流量、到期、状态） |
-| POST | `/users` | `{name, remark?, traffic_limit?, expire_at?, traffic_reset_day?, all_servers?, server_ids?}`，uuid/password/token 自动生成 |
+| POST | `/users` | `{name, remark?, traffic_limit?, expire_at?, traffic_reset_day?, all_servers?, server_ids?, inbound_ids?}`，uuid/password/token 自动生成 |
 | GET/PUT/DELETE | `/users/{id}` | |
 | POST | `/users/{id}/toggle` | `{enabled}` |
 | POST | `/users/{id}/reset-traffic` | 清零上传/下载；走 Manager.Apply，200 返回最新脱敏用户 |
@@ -461,12 +461,13 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 | POST | `/users/{id}/reset-credentials` | 重置 uuid/password（需重新导入） |
 | GET | `/users/{id}/links` | 见下 |
 
-T9.2 可用服务器：用户响应总含 `all_servers`（布尔）与 `server_ids`（数组，`all_servers=true` 时为空，只列未移除服务器，升序）。
-`all_servers=true`（默认，升级前的用户亦然）表示全部服务器，含以后新增的服务器。POST/PUT 可带 `all_servers` 与 `server_ids`：
-只给 `server_ids` 等同 `all_servers=false`；`all_servers=false` 且省略 `server_ids` 时保留原选择；改为 true 清空选择。
-`server_ids` 至多 1000 项、须为正整数并指向未移除服务器（可为本机、在线、离线或待连接），重复项忽略；结果为空时 400
-`invalid_argument`（`field=server_ids`）。不可用的服务器不为该用户生成内核配置用户，也不出现在其订阅与 `/users/{id}/links` 中；
-修改只使受影响的远端服务器期望版本递增，生成配置不变的服务器不重启。
+用户响应含 `all_servers`、`server_ids`（整台服务器）与 `inbound_ids`（单个入站）。数组为升序，仅返回未移除服务器上的选择。
+默认 `all_servers=true`，包括以后新增的服务器与节点。整机授权也自动包含这台服务器以后新增的节点，逐个指定的节点按 ID 固定。
+POST/PUT 提供任一列表即默认限定范围，两类列表合并替换原选择；只给一类列表时另一类为空。只给 `all_servers=false` 时沿用已存选择。显式 `all_servers=true` 清空两类选择。
+每个列表最多 1000 项，ID 为存在的正整数，重复项忽略。选中整机时省略该服务器上冗余的单节点授权。
+限定范围须至少有一项（否则 400，`field=server_ids`）。本机支持单节点授权；为远端新授单节点权限要求最近上报协议 ≥14，
+否则 400（`field=inbound_ids`）。旧协议仍支持整机授权。节点降级后暂停该服务器上的单节点授权，同步时仅下发整机用户。
+订阅和 `/users/{id}/links` 只导出获准且已就绪的入站。远端撤权在下一次成功同步后对新连接生效。
 
 多台未移除服务器时，`GET /users/{id}` 增加 `traffic_by_server: [{server_id, name, is_local, up, down}]`，本机在前，远端按 ID 升序。
 `up`、`down` 是当前清零周期的字节数。远端账目缺失或用户周期不匹配时返回零。

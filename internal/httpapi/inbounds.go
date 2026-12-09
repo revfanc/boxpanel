@@ -13,6 +13,7 @@ import (
 
 	"github.com/revfanc/boxpanel/internal/auth"
 	"github.com/revfanc/boxpanel/internal/confgen"
+	"github.com/revfanc/boxpanel/internal/db"
 	"github.com/revfanc/boxpanel/internal/exitlink"
 	"github.com/revfanc/boxpanel/internal/exitservice"
 	"github.com/revfanc/boxpanel/internal/reality"
@@ -478,6 +479,15 @@ func (a *api) mutateInbound(w http.ResponseWriter, r *http.Request, deleted bool
 		}
 		if err := checkInboundServer(target); err != nil {
 			return err
+		}
+		if target.id != source.id && !target.local && target.protocol < db.InboundAccessProtocol {
+			var restricted bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM user_inbounds WHERE inbound_id=?)", id).Scan(&restricted); err != nil {
+				return fmt.Errorf("check inbound grants before move: %w", err)
+			}
+			if restricted {
+				return invalid("server_id", "该节点有单独的用户授权，请先升级目标服务器的 boxpanel 并等待心跳，再移动节点。")
+			}
 		}
 		previous := in
 		if err := patchInbound(&in, input, target); err != nil {
