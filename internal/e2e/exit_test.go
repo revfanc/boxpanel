@@ -35,6 +35,7 @@ func TestExitLoopback(t *testing.T) {
 	// answer for the same name so only the expected resolver can reach it.
 	entryHosts := object{
 		"proxy.test":        "127.0.0.1",
+		"udp4.test":         "203.0.113.42",
 		"video.netflix.com": "::1", "disneyplus.com": "::1", "chatgpt.com": "::1", "claude.ai": "::1", "ai.exit-path.test": "::1", "all.test": "::1",
 		"direct.test": "127.0.0.1", "xyexit-path.test": "127.0.0.1", "fallback.exit-path.test": "127.0.0.1",
 	}
@@ -54,6 +55,9 @@ func TestExitLoopback(t *testing.T) {
 		{name: "inbound", failure: exitlink.Block, reachable: []string{"all.test", "fallback.exit-path.test", "direct.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "split", failure: exitlink.Block,
 			reachable: []string{"chatgpt.com", "claude.ai", "ai.exit-path.test", "direct.test", "xyexit-path.test", "203.0.113.42", "video.netflix.com", "disneyplus.com", "203.0.113.43"}},
+		// Only the entry knows udp4.test. The SOCKS server can reach the
+		// fixture only by its IPv4 address, while TCP all.test needs remote DNS.
+		{name: "socks5_ipv4", failure: exitlink.Block, udpHost: "udp4.test", reachable: []string{"all.test"}},
 		{name: "socks5", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "all", failure: exitlink.Block, reachable: []string{"all.test"}, rejected: []string{"127.0.0.1"}},
 		{name: "udp_fallback", failure: exitlink.Fallback, udpDown: true, udpHost: "fallback.exit-path.test", reachable: []string{"all.test"}, rejected: []string{"fallback.exit-path.test"}},
@@ -73,9 +77,10 @@ func TestExitLoopback(t *testing.T) {
 			secrets := append(f.secrets, password)
 			key := exitlink.Revision{Target: "s:5", Version: 1}
 			hop := exitlink.Instance{Kind: "server", Revision: key, Address: "127.0.0.1", Port: internal.port(), Password: password}
-			if tc.name == "socks5" {
+			compat := tc.name == "socks5_ipv4"
+			if tc.name == "socks5" || compat {
 				key.Target = "p:2"
-				hop = exitlink.Instance{Kind: "socks5", Revision: key, External: &exitlink.ProxyEndpoint{Type: "socks5", Host: "proxy.test", Port: internal.port(), Username: "fixture", Password: password}}
+				hop = exitlink.Instance{Kind: "socks5", Revision: key, External: &exitlink.ProxyEndpoint{Type: "socks5", UDPIPv4: compat, Host: "proxy.test", Port: internal.port(), Username: "fixture", Password: password}}
 			}
 			policy := exitlink.RoutePolicy{Default: key.Target, Failure: tc.failure}
 			if strings.HasPrefix(tc.name, "live_") {
@@ -109,7 +114,7 @@ func TestExitLoopback(t *testing.T) {
 			streaming.Prefixes = []string{"203.0.113.43/32"}
 			f.snapshot.PresetRules = map[string]exitlink.DestinationRules{"ai": ai, "streaming": streaming}
 			var live *liveExitFixture
-			if strings.HasPrefix(tc.name, "live_") {
+			if strings.HasPrefix(tc.name, "live_") || compat {
 				live = prepareLiveExit(t, binary, &f, hop)
 			}
 			entryJSON, err := confgen.Build(f.snapshot, f.options)
@@ -128,6 +133,8 @@ func TestExitLoopback(t *testing.T) {
 				for _, v := range entry["outbounds"].([]any) {
 					delete(v.(object), "routing_mark")
 				}
+			}
+			if live != nil && !compat {
 				// Let only the fixture's target port through the metered local DNS guard.
 				for _, v := range entry["route"].(object)["rules"].([]any) {
 					r := v.(object)
@@ -144,7 +151,7 @@ func TestExitLoopback(t *testing.T) {
 				}
 			}
 			exit := exitLoopbackServer(t, exitJSON, exitHosts, port)
-			if tc.name == "socks5" {
+			if hop.Kind == "socks5" {
 				// The external provider uses the exit-side resolver and target ACL.
 				// Only its local SOCKS service is on this path.
 				exit["inbounds"] = []object{{"type": "socks", "tag": exitlink.InboundPrefix + "1", "listen": "127.0.0.1", "listen_port": internal.port(), "users": []object{{"username": "fixture", "password": password}}}}
@@ -176,7 +183,7 @@ func TestExitLoopback(t *testing.T) {
 
 			exitCore := startCore(t, binary, "exit", exit, func() { internal.release(); _ = udp.Close(); exitControl.release() }, secrets)
 			exitCore.waitTCP(t, internal.address())
-			if tc.name != "socks5" {
+			if hop.Kind != "socks5" {
 				exitCore.waitUDP(t, internal.address())
 			}
 			entryCore := startCore(t, binary, "entry", entry, f.releaseServerPorts, secrets)
@@ -212,7 +219,7 @@ func TestExitLoopback(t *testing.T) {
 				}
 				requireRejectedGET(t, otherPort.address(), "all.test", port)
 			}
-			if live != nil {
+			if live != nil && !compat {
 				live.check(t, binary, f, mixed.address(), port, tc.failure, func() { checkExitDatagram(t, relay.address(), targetUDP) })
 			}
 			exitCore.assertAlive(t)

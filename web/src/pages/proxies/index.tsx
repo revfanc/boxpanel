@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { ChoiceSelect } from '@/components/ChoiceSelect'
 import { ErrorNotice, Loading } from '@/components/Feedback'
-import { Confirm, Field } from '@/components/ResourceUI'
+import { Confirm, Field, Toggle } from '@/components/ResourceUI'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { networkLabel, zhCN as t } from '@/i18n/zh-CN'
@@ -32,6 +32,7 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
   const proxy = saved?.proxy
   const [name, setName] = useState(saved?.name ?? '')
   const [kind, setKind] = useState<ProxyProtocol>(proxy?.type ?? 'socks5')
+  const [udpIPv4, setUDPIPv4] = useState(proxy?.udp_ipv4 ?? false)
   const [host, setHost] = useState(proxy?.host ?? '')
   const [port, setPort] = useState(String(proxy?.port ?? 1080))
   const [username, setUsername] = useState(proxy?.username ?? '')
@@ -43,6 +44,7 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
     name: name.trim(),
     proxy: {
       type: kind, host: host.trim(), port: Number(port), username,
+      ...(kind === 'socks5' && udpIPv4 ? { udp_ipv4: true } : {}),
       ...(savedPassword && !password ? { use_saved_password: true } : { password }),
     },
   }
@@ -76,6 +78,7 @@ export function ProxyEditor({ saved, done, cancel }: EditorProps) {
           <Field label={ex.proxyUser} value={username} onChange={e => setUsername(e.target.value)} />
           <Field label={ex.proxyPassword} type="password" autoComplete="new-password" placeholder={savedPassword ? ex.savedPassword : ''}
             value={password} onChange={e => setPassword(e.target.value)} />
+          {kind === 'socks5' && <Toggle label={ex.proxyIPv4} hint={ex.proxyIPv4Hint} checked={udpIPv4} onChange={setUDPIPv4} />}
           <p className="text-sm text-muted-foreground">{kind === 'socks5' ? ex.proxyUDP : ex.proxyTCP}</p>
           <p className="text-sm text-muted-foreground">{ex.testHint}</p>
           <div className="flex flex-wrap items-center gap-3">
@@ -100,12 +103,12 @@ function ProxyRow({ item, edit, remove }: { item: SavedProxy; edit: () => void; 
   function test() {
     setTested(undefined)
     void op.run(() => api<ProxyTestResult>('/proxies/test', { method: 'POST', body: {
-      id: item.id, proxy: { type, host, port, username, use_saved_password: has_password },
+      id: item.id, proxy: { type, host, port, username, udp_ipv4: item.proxy.udp_ipv4, use_saved_password: has_password },
     } }), setTested)
   }
   return <tr className="align-top [&>td]:px-4 [&>td]:py-3">
     <th scope="row" className="px-4 py-3 font-medium">{item.name}</th>
-    <td>{type.toUpperCase()}</td>
+    <td>{type.toUpperCase()}{item.proxy.udp_ipv4 && <div className="text-xs text-muted-foreground">{ex.proxyIPv4}</div>}</td>
     <td>{host.includes(':') ? '[' + host + ']' : host}:{port}</td>
     <td>{has_password ? ex.withAuth : ex.withoutAuth}</td>
     <td>{item.inbound_count}</td>

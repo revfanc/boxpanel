@@ -136,7 +136,7 @@ func TestServerGolden(t *testing.T) {
 		}},
 		{"no_inbounds", func(s *Snapshot, _ *Options) { s.Inbounds = nil }},
 	}
-	for _, name := range []string{"managed_route", "ordered_routes", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "udp_fallback_metered", "tcp_down_split", "route_meters", "live_exit_health"} {
+	for _, name := range []string{"managed_route", "ordered_routes", "socks5_udp_ipv4", "external_socks5", "external_http", "external_https", "probe_down_direct", "probe_down_block", "udp_fallback_metered", "tcp_down_split", "route_meters", "live_exit_health"} {
 		cases = append(cases, goldenCase{name, func(s *Snapshot, o *Options) {
 			s.Inbounds, s.Users = s.Inbounds[1:2], s.Users[1:2]
 			hop := exitlink.Instance{Revision: exitlink.Revision{Target: "s:32", Version: 1}, Kind: "server", Address: "198.51.100.2", Port: 20000, Password: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x6a}, 32))}
@@ -154,6 +154,9 @@ func TestServerGolden(t *testing.T) {
 					kind = strings.TrimPrefix(name, "external_")
 				}
 				ext := exitlink.Instance{Revision: exitlink.Revision{Target: "p:71", Version: 3}, Kind: kind, External: &exitlink.ProxyEndpoint{Type: kind, Host: "proxy.example.org", Port: 8080, Username: "fixture", Password: "fixture-proxy-pass"}}
+				if name == "socks5_udp_ipv4" {
+					ext.External.UDPIPv4 = true
+				}
 				if name == "probe_down_direct" {
 					p.Failure = "direct"
 				}
@@ -176,7 +179,7 @@ func TestServerGolden(t *testing.T) {
 				p.Failure = exitlink.Fallback
 				s.Exit.Routes[1] = p
 			}
-			if name == "route_meters" || name == "udp_fallback_metered" || name == "live_exit_health" {
+			if name == "socks5_udp_ipv4" || name == "route_meters" || name == "udp_fallback_metered" || name == "live_exit_health" {
 				o.RouteMeters = map[MeterKey]int64{}
 				for i, k := range MeterKeys(*s, *o) {
 					o.RouteMeters[k] = int64(i + 1)

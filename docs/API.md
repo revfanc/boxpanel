@@ -295,7 +295,7 @@ T9.3：远端行返回 `auto_upgrade`（布尔，默认 false），本机不返�
 | POST | `/interface-samples` | `{samples:[{sampled_at,interface,rx,tx}]}`，204 |
 | POST | `/logs` | `{id,batch_id,snapshot,lines}`，204 确认该批日志 |
 
-当前协议为 14。协议 14 的期望状态在逐节点授权的用户上携带非空的 `users[].inbound_ids`（仅含本服务器入站）；整机用户省略该字段。协议 13 支持通过节点心跳传送内核升级任务和执行结果。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
+当前协议为 15。协议 15 支持 SOCKS5 的 `proxy.udp_ipv4`。协议 14 的期望状态在逐节点授权的用户上携带非空的 `users[].inbound_ids`（仅含本服务器入站）；整机用户省略该字段。协议 13 支持通过节点心跳传送内核升级任务和执行结果。协议 12 的推荐任务可携带 `all_candidates:true`，让节点返回全部已验证的有限候选，供主控排除已用域名。普通同步最低协议仍为 2。旧请求省略 `protocol` 时按 1 处理。协议 1 节点仍可注册和发心跳，
 其签名认证通过的期望状态、流量、网卡样本及公开密钥请求返回 `426 agent_upgrade_required`。心跳回复的
 `version` / `protocol` 属于主控，`interface` 是该节点的网卡偏好，空字符串表示自动检测。
 `interfaces` 是最多 32 个互不重复的非回环 Linux 网卡名称。省略时保留上次选择列表，空数组会清空列表。
@@ -408,7 +408,7 @@ T9.5 增补字段沿用协议 2。`metrics` 包含 `cpu`（0–100，保留一�
 {"name":"办公代理","proxy":{"type":"https","host":"proxy.example.org","port":443,"username":"user","password":"…"}}
 ```
 
-`proxy.type` 支持 `socks5`、`http`、`https`。更新或测试已保存的代理时，可在 `proxy` 内提交 `use_saved_password:true`。协议、主机、端口、账号必须与原配置一致，且新密码须为空。
+`proxy.type` 支持 `socks5`、`http`、`https`。可选布尔值 `proxy.udp_ipv4` 默认为 false，仅 SOCKS5 可开启。开启时列表、详情与节点目标中的代理对象返回 `udp_ipv4:true`，草稿测试接受同一字段。已引用此代理的远端入口协议低于 15 时，开启返回 422 `exit_upgrade_required`。更新或测试已保存的代理时，可在 `proxy` 内提交 `use_saved_password:true`。协议、主机、端口、账号必须与原配置一致，且新密码须为空。
 
 列表和详情返回 `id,name,proxy,inbound_count,unhealthy,pending,paths?`。每条路径包含 `{entry_id,entry,tcp,udp}`，能力值为 `available`、`unavailable`、`unknown` 或 `unsupported`。代理的认证字段为 `username,has_password`。同一入站在默认目标和多条规则中使用同一代理，只计一次引用。同一入口上的多个入站共用一次探测，异常只计一个入口。配置不可用、已确认故障、策略待生效及探测过期均计入异常。等待同步或首次探测的入口计入 `pending`。
 

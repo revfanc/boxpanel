@@ -14,12 +14,16 @@ type ProxyEndpoint struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
 	Username string `json:"username,omitempty"`
+	UDPIPv4  bool   `json:"udp_ipv4,omitempty"`
 	Password string `json:"password,omitempty"`
 }
 
 func (p ProxyEndpoint) Validate() error {
 	if p.Type != "socks5" && p.Type != "http" && p.Type != "https" {
 		return errors.New("invalid proxy protocol")
+	}
+	if p.UDPIPv4 && p.Type != "socks5" {
+		return errors.New("UDP IPv4 compatibility requires SOCKS5")
 	}
 	if !reality.ValidServer(p.Host) || p.Port < 1 || p.Port > 65535 {
 		return errors.New("invalid proxy endpoint")

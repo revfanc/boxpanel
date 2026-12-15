@@ -267,3 +267,50 @@ func TestRetiredServerExitEndpoint(t *testing.T) {
 		f.call(t, method, "servers/1/exit", "", 404)
 	}
 }
+
+func TestProxyUDPIPv4(t *testing.T) {
+	f := newResources(t, false)
+	ctx := t.Context()
+	const draft = `{"name":"edge4","proxy":{"type":"socks5","host":"proxy.example.org","port":1080,"username":"user","password":"fixture-secret"}}`
+	const compat = `{"name":"edge4","proxy":{"type":"socks5","host":"proxy.example.org","port":1080,"username":"user","use_saved_password":true,"udp_ipv4":true}}`
+	f.call(t, "POST", "proxies", strings.Replace(draft, `"socks5"`, `"https","udp_ipv4":true`, 1), 400)
+	f.call(t, "POST", "proxies", draft, 201)
+	if _, err := f.conn.Exec(`INSERT INTO servers(id,name,public_host,status,protocol) VALUES(2,'entry','entry.example','offline',14)`); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, "POST", "inbounds", `{"protocol":"vless_reality","route_policy":{"default":"p:1"}}`, 201)
+	f.call(t, "POST", "inbounds", `{"server_id":2,"protocol":"hysteria2","route_policy":{"default":"p:1"}}`, 201)
+	f.call(t, "PUT", "proxies/1", compat, 422)
+	if body := f.call(t, "GET", "proxies/1", "", 200).Body.String(); strings.Contains(body, "udp_ipv4") {
+		t.Fatal("incompatible update was not rolled back")
+	}
+	if _, err := f.conn.Exec("UPDATE servers SET protocol=? WHERE id=2", agent.UDPIPv4Protocol); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.conn.Exec(`UPDATE exit_links SET udp_sample='{"failures":2,"policy_down":true}'`); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, "PUT", "proxies/1", compat, 200)
+	if body := f.call(t, "GET", "proxies/1", "", 200).Body.String(); !strings.Contains(body, `"udp_ipv4":true`) || strings.Contains(body, "fixture-secret") {
+		t.Fatal("invalid public compatibility setting")
+	}
+	tx, err := f.conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, entry := range []int64{1, 2} {
+		state, err := db.ServerExitConfig(ctx, tx, entry)
+		if err != nil || len(state.Targets) != 1 {
+			t.Fatal("missing proxy", err)
+		}
+		out := state.Targets[0]
+		if out.Version != 2 || out.External == nil || !out.External.UDPIPv4 || out.External.Password != "fixture-secret" {
+			t.Fatal("incorrect proxy revision or settings")
+		}
+	}
+	var stale int
+	if err := tx.QueryRow("SELECT count(*) FROM exit_links WHERE udp_sample IS NOT NULL").Scan(&stale); err != nil || stale != 0 {
+		t.Fatal("obsolete UDP samples retained", err)
+	}
+}

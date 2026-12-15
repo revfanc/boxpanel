@@ -40,7 +40,8 @@ const (
 	RealityCandidatesProtocol = 12
 	CoreUpgradeProtocol       = 13
 	InboundAccessProtocol     = db.InboundAccessProtocol
-	ProtocolVersion           = InboundAccessProtocol
+	UDPIPv4Protocol           = 15
+	ProtocolVersion           = UDPIPv4Protocol
 	MinNodeProtocol           = 2
 	MinMasterProtocol         = 2
 	InterfaceSamplesPath      = Prefix + "/interface-samples"

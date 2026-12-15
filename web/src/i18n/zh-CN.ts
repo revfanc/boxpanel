@@ -477,6 +477,8 @@ export const zhCN = {
     target: '选择出口',
     proxyHost: '代理主机', proxyPort: '代理端口', proxyUser: '用户名', proxyPassword: '密码',
     savedPassword: '已保存，留空沿用', proxyTest: '测试连接',
+    proxyIPv4: 'UDP IPv4 兼容模式',
+    proxyIPv4Hint: '适用于 Oxylabs 等拒绝 IPv6 握手的 SOCKS5 代理。入口会用本机 DNS 为 UDP 域名查询 IPv4 地址，TCP 保持不变。仅有 IPv6 地址的域名无法通过此模式转发 UDP。',
     proxyTCP: '此代理仅转发 TCP。', proxyUDP: 'UDP 转发由入口通过此代理收发数据包验证。',
     networkStates: { unknown: '待确认', available: '可用', unavailable: '当前不通', unsupported: '协议不支持' },
     proxyIP: (ip: string) => '主控 HTTPS 测试的出口 IP：' + ip,

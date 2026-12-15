@@ -42,6 +42,7 @@ type publicEndpoint struct {
 	Host        string `json:"host"`
 	Port        int    `json:"port"`
 	Username    string `json:"username"`
+	UDPIPv4     bool   `json:"udp_ipv4,omitempty"`
 	HasPassword bool   `json:"has_password"`
 }
 
@@ -66,7 +67,7 @@ func Proxies(ctx context.Context, tx *sql.Tx, id int64) ([]ProxyView, error) {
 	rows, err := tx.QueryContext(ctx, healthQuery+`
  SELECT p.id,p.name,json_extract(p.proxy,'$.type'),json_extract(p.proxy,'$.host'),json_extract(p.proxy,'$.port'),
  coalesce(json_extract(p.proxy,'$.username'),''),coalesce(json_extract(p.proxy,'$.password'),'')<>'',
- coalesce(r.inbound_count,0),coalesce(s.unhealthy,0),coalesce(s.pending,0)
+ coalesce(json_extract(p.proxy,'$.udp_ipv4'),0),coalesce(r.inbound_count,0),coalesce(s.unhealthy,0),coalesce(s.pending,0)
  FROM proxies p LEFT JOIN refs r ON r.target='p:'||p.id LEFT JOIN summary s ON s.proxy_id=p.id
  WHERE ?=0 OR p.id=? ORDER BY p.name,p.id`, now.Add(-exitlink.UDPProbeExpires).Unix(), now.Add(-exitlink.ProbeExpires).Unix(), id, id)
 	if err != nil {
@@ -77,7 +78,7 @@ func Proxies(ctx context.Context, tx *sql.Tx, id int64) ([]ProxyView, error) {
 	for rows.Next() {
 		var v ProxyView
 		p := &v.Proxy
-		if err := rows.Scan(&v.ID, &v.Name, &p.Type, &p.Host, &p.Port, &p.Username, &p.HasPassword, &v.InboundCount, &v.Unhealthy, &v.Pending); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &p.Type, &p.Host, &p.Port, &p.Username, &p.HasPassword, &p.UDPIPv4, &v.InboundCount, &v.Unhealthy, &v.Pending); err != nil {
 			return nil, fmt.Errorf("read external proxy: %w", err)
 		}
 		result = append(result, v)

@@ -136,3 +136,43 @@ func TestUDPCapableExitKeepsRoutingUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestUDPIPv4ScopedToSelectedProxy(t *testing.T) {
+	for _, metered := range []bool{false, true} {
+		s, opts := proxyFixture(t)
+		v4, normal := proxyExit("socks5"), proxyExit("socks5")
+		v4.External.UDPIPv4 = true
+		normal.Target = "p:72"
+		s.Exit.Targets = []exitlink.Instance{v4, normal}
+		s.Exit.Routes = map[int64]exitlink.RoutePolicy{1: {Default: normal.Target, Rules: []exitlink.RouteStep{{Match: exitlink.Rules{Domains: []string{"udp.example.org"}}, Target: v4.Target}}}}
+		if metered {
+			opts.RouteMeters = map[MeterKey]int64{}
+			for i, key := range MeterKeys(s, opts) {
+				opts.RouteMeters[key] = int64(i + 1)
+			}
+		}
+		raw, err := Build(s, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg config
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for i, r := range cfg.Route.Rules {
+			if r.Strategy != "ipv4_only" {
+				continue
+			}
+			count++
+			guard := cfg.Route.Rules[i+1]
+			if r.Action != "resolve" || r.Server != "dns-local" || !slices.Equal(r.Rules[1].Domain, []string{"udp.example.org"}) || !reflect.DeepEqual(r.Rules[len(r.Rules)-1], networkUDP()) ||
+				guard.Action != "reject" || !guard.Rules[len(guard.Rules)-1].IPIsPrivate || !reflect.DeepEqual(guard.Rules[:len(guard.Rules)-1], r.Rules) || cfg.Route.Rules[i+2].Action != "route" {
+				t.Fatalf("incorrect UDP resolution scope or guard: %+v", r)
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected one IPv4 resolution, got %d", count)
+		}
+	}
+}
