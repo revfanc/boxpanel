@@ -159,7 +159,39 @@ func probeUDP(ctx context.Context, binary string, out exitlink.Instance) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return stunThrough(ctx, binary, raw, stunTargets)
+	targets := stunTargets
+	if out.External != nil && out.External.UDPIPv4 {
+		targets = ipv4STUNTargets(ctx, stunTargets, net.DefaultResolver.LookupNetIP)
+		if len(targets) == 0 {
+			return false, ErrProxyTest
+		}
+	}
+	return stunThrough(ctx, binary, raw, targets)
+}
+
+// Pin each STUN destination to one public IPv4 address. Keep the existing
+// per-provider attempt budget and leave time for both binding requests.
+func ipv4STUNTargets(ctx context.Context, targets []string, lookup func(context.Context, string, string) ([]netip.Addr, error)) []string {
+	var result []string
+	for _, target := range targets {
+		host, port, err := net.SplitHostPort(target)
+		if err != nil {
+			continue
+		}
+		run, cancel := context.WithTimeout(ctx, time.Second)
+		ips, err := lookup(run, "ip4", host)
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, ip := range ips {
+			if ip = ip.Unmap(); ip.Is4() && ValidPublicIP(ip) {
+				result = append(result, net.JoinHostPort(ip.String(), port))
+				break
+			}
+		}
+	}
+	return result
 }
 
 func stunThrough(ctx context.Context, binary string, raw []byte, targets []string) (bool, error) {

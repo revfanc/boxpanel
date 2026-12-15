@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net"
+	"net/netip"
 	"os/exec"
 	"testing"
 	"time"
@@ -121,5 +122,24 @@ func TestUDPProbeThroughLocalExits(t *testing.T) {
 				check(bytes.ReplaceAll(raw, []byte("fixture-password"), []byte("wrong-password")), good, false)
 			}
 		})
+	}
+}
+
+func TestIPv4STUNTargets(t *testing.T) {
+	lookup := func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		if network != "ip4" {
+			t.Fatalf("unexpected address family %s", network)
+		}
+		switch host {
+		case "bad.test":
+			return nil, net.ErrClosed
+		case "private.test":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::ffff:1.1.1.1"), netip.MustParseAddr("8.8.8.8")}, nil
+	}
+	got := ipv4STUNTargets(t.Context(), []string{"bad.test:1", "private.test:53", "one.test:3478", "two.test:19302"}, lookup)
+	if len(got) != 2 || got[0] != "1.1.1.1:3478" || got[1] != "1.1.1.1:19302" {
+		t.Fatalf("unexpected probe destinations: %v", got)
 	}
 }

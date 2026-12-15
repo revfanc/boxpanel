@@ -119,6 +119,24 @@ func inboundDestination(cfg *config, s Snapshot, match exitlink.Rules, loaded ma
 	return routeRule{Type: "logical", Mode: "or", Rules: items}, nil
 }
 
+// sing-box sends an IPv6 UDP ASSOCIATE for domain destinations. Resolve
+// only the UDP leg selected by this rule, after earlier routes and fallback.
+// Keep the destination name for routing and reject private DNS answers.
+func addUDPIPv4Rules(cfg *config, match routeRule, out *exitlink.Instance) {
+	if out.External == nil || !out.External.UDPIPv4 {
+		return
+	}
+	if !slices.ContainsFunc(match.Rules, func(r routeRule) bool { return len(r.Network) > 0 }) {
+		match.Rules = append(slices.Clone(match.Rules), routeRule{Network: []string{"udp"}})
+	}
+	resolve := match
+	resolve.Action, resolve.Server, resolve.Strategy = "resolve", "dns-local", "ipv4_only"
+	guard := match
+	guard.Rules = append(slices.Clone(match.Rules), routeRule{IPIsPrivate: true})
+	guard.Action = "reject"
+	cfg.Route.Rules = append(cfg.Route.Rules, resolve, guard)
+}
+
 func addInboundUserRoutes(cfg *config, s Snapshot, routes []inboundRoute, user User, mark uint32) {
 	emitted := map[exitlink.Target]bool{}
 	for _, route := range routes {
@@ -131,6 +149,7 @@ func addInboundUserRoutes(cfg *config, s Snapshot, routes []inboundRoute, user U
 			match.Rules = append(match.Rules, routeRule{Network: []string{route.network}})
 		}
 		if out := route.outbound; out != nil {
+			addUDPIPv4Rules(cfg, match, out)
 			tag := "bp-route-" + string(out.Target) + "-u" + strconv.FormatInt(user.ID, 10)
 			if !emitted[out.Target] {
 				cfg.Outbounds = append(cfg.Outbounds, exitOutbound(*out, tag, mark))

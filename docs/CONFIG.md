@@ -689,6 +689,8 @@ IP 分流使用 RIPE RIS 观察到的 BGP 起源前缀。Netflix 使用 Open Con
 
 选择外部代理时，入口按同一分流规则、用户计量标记和故障策略生成出站。SOCKS5 使用 `type: socks`、`version: "5"`。HTTP 使用 `type: http` 和 CONNECT。HTTPS 另设 `tls.enabled`、`tls.server_name` 并验证代理证书。按配置传入用户名和密码。外部代理只配置出站，无需分配内部监听端口。
 
+SOCKS5 可单独启用 `udp_ipv4`。sing-box 1.14.4 对域名使用 IPv6 未指定地址发起 UDP ASSOCIATE，部分代理返回地址类型不支持（回复码 8）。兼容模式在匹配出口并处理故障分支后，仅对发往该代理的 UDP 用 `dns-local` 执行 [resolve，策略 ipv4_only](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/route/rule_action.md#resolve)，拒绝解析到私网的请求。入口 DNS 会获知这些域名。仅有 AAAA 记录的域名无法用此模式转发 UDP。显式 IPv6 地址不做转换，TCP 仍交由代理解析。主控和入口探测会从每个 STUN 目标选取一个公网 IPv4，保留端口。全部解析失败时本轮未完成，不累计代理失败。
+
 入口按「入口、出口、配置修订」保存能力。HTTP/HTTPS 的 CONNECT 只转发 TCP。SOCKS5 和托管 Shadowsocks 出口通常每 90 秒探测一次，每轮轮询最多八条路径。探测经同一出站参数向 Cloudflare、Google 的 STUN 服务依次尝试 UDP Binding，收到有效应答即成功。TCP 沿用每 30 秒的 HTTPS 探测。两个协议独立累计，连续两轮失败才调整对应路由，一轮成功即可恢复。探测始终经过原出口，故障回退后仍能发现恢复。UDP 超过 5 分钟无新样本时面板显示待确认。[锁定版本的 STUN 实现](https://github.com/SagerNet/sing-box/blob/v1.14.4/common/stun/stun.go)
 
 入口为每个出口修订保留一个本地规则集，匹配当下故障的 TCP、UDP。主配置预先生成出口、阻断或回退分支，回退直连与原出口分别计量。探测确认状态变化时，用已安装的内核校验候选规则集，原子替换后由运行中的内核热加载。新连接按更新后的策略处理。入口通过本机 Clash API 按出口修订、出站和协议逐条关闭仍在使用失效路径的连接，后续探测轮次会重试。其他入站、同入站的直连分流及健康协议可维持已建立的连接。入口启动时从 SQLite 恢复已提交状态；编辑入站、更换出口参数等配置变更仍走完整 Apply。[sing-box 1.14.4 本地规则集](https://github.com/SagerNet/sing-box/blob/v1.14.4/docs/configuration/rule-set/index.md#path)

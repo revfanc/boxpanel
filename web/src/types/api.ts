@@ -183,6 +183,7 @@ export type ExitLinkStatus = 'syncing' | 'checking' | 'available' | 'unavailable
 export interface DestinationMatch {presets: ExitPreset[]; domains: string[]; domain_suffixes: string[]}
 export type ProxyProtocol = 'socks5' | 'http' | 'https'
 export interface ExternalProxy {
+  udp_ipv4?: boolean
   type: ProxyProtocol
   host: string
   port: number

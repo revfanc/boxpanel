@@ -125,7 +125,7 @@ func MeterKeys(s Snapshot, opts Options) []MeterKey {
 }
 
 // A matching direct decision resolves locally, rejects private results, then
-// routes immediately. An unmatched forwarding decision never triggers local DNS.
+// routes immediately. IPv4 compatibility resolves only matching UDP traffic.
 func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, users []User) error {
 	loadedRuleSets := map[string]bool{}
 	emitted := map[int64]bool{}
@@ -174,6 +174,8 @@ func addMeteredRoutes(cfg *config, s Snapshot, opts Options, ins []Inbound, user
 					guard.Rules = append(slices.Clone(conditions), routeRule{IPIsPrivate: true})
 					guard.Action = "reject"
 					cfg.Route.Rules = append(cfg.Route.Rules, resolve, guard)
+				} else {
+					addUDPIPv4Rules(cfg, base, out)
 				}
 				for _, u := range users {
 					if !s.allowsInbound(u.ID, in.ID) {

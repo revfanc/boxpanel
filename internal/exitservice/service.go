@@ -58,6 +58,9 @@ func referencingInbounds(ctx context.Context, tx *sql.Tx, target exitlink.Target
 }
 
 func Validate(d exitlink.Proxy) error {
+	if d.External.UDPIPv4 && d.External.Type != "socks5" {
+		return invalid("UDP IPv4 兼容模式仅支持 SOCKS5，请更换协议或关闭兼容模式。")
+	}
 	if d.External.Validate() != nil {
 		return invalid("请检查代理协议、主机、端口及认证信息。")
 	}
@@ -95,6 +98,16 @@ func Save(ctx context.Context, tx *sql.Tx, d exitlink.Proxy) (int64, error) {
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE proxies SET name=?,proxy=? WHERE id=?", d.Name, string(raw), d.ID); err != nil {
 		return 0, err
+	}
+	if d.External.UDPIPv4 && !prev.External.UDPIPv4 {
+		var outdated bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exit_links l JOIN exit_instance_state s ON s.id=l.id
+            WHERE l.proxy_id=? AND s.reason='upgrade_required')`, d.ID).Scan(&outdated); err != nil {
+			return 0, fmt.Errorf("check UDP IPv4 entry support: %w", err)
+		}
+		if outdated {
+			return 0, unavailable("exit_upgrade_required", "请先升级使用此代理的入口节点上的 boxpanel，等待心跳后再开启 UDP IPv4 兼容模式。")
+		}
 	}
 	if prev.External == d.External {
 		return d.ID, nil

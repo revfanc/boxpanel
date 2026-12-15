@@ -460,6 +460,7 @@ T6.2 实现：CI 在 Linux 与 macOS 上使用 Go 1.27、Node 24 和 `web/packag
 CI 另用 `ubuntu:24.04` 容器执行 install dry-run、完整离线脚本测试以及真实 Linux 二进制 init/info。
 容器步骤不启动 systemd，不代替干净 VPS 的端到端验收。
 
+CI 和发布均由 setup-go 检查 Go 1.27 系列最新补丁，避免沿用运行器缓存的旧标准库。
 release.yml 在 Ubuntu 24.04 上先 lint/test/构建前端，再调用 `scripts/build-release.sh`；
 `RELEASE_TAG` 先校验后用于 ldflags，保持 CGO_ENABLED=0。两个压缩包均恰含一个普通文件 `boxpanel`，
 单独生成 `checksums.txt`；上传前校验摘要、tar 清单和 amd64 的版本输出，并执行 Ubuntu 容器 dry-run。

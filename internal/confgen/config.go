@@ -122,6 +122,7 @@ type routeRule struct {
 	AuthUser        []string    `json:"auth_user,omitempty"`
 	Outbound        string      `json:"outbound,omitempty"`
 	Protocol        string      `json:"protocol,omitempty"`
+	Strategy        string      `json:"strategy,omitempty"`
 	IPIsPrivate     bool        `json:"ip_is_private,omitempty"`
 	Action          string      `json:"action,omitempty"`
 	Server          string      `json:"server,omitempty"`
